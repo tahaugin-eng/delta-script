@@ -1,0 +1,3033 @@
+--[[
+    Ultimate Hub — Professional Edition
+    Version: 14.0
+    Build: Professional
+
+    Lifecycle goals:
+    * one runtime namespace
+    * deterministic cleanup
+    * respawn-safe feature managers
+    * responsive PlayerGui UI
+    * throttled ESP/diagnostics
+    * defensive config persistence
+]]
+
+local VERSION = "14.0"
+--[[
+Ultimate Hub 14.0
+- Added 30 new features
+- Improved Feature Manager
+- Added Performance Manager
+- Added Profile System
+- Improved Cleanup
+- Improved Respawn Safety
+- Improved Config Validation
+- Improved UI Search
+]]
+
+local BUILD = "Professional"
+local GLOBAL_NAME = "UltimateHubV14"
+
+local function globalEnv()
+    if type(getgenv) == "function" then return getgenv() end
+    return _G
+end
+
+local GEN = globalEnv()
+for _, key in ipairs({"UltimateHubV14", "UltimateHubV13", "UltimateHubV12", "UltimateHubV11"}) do
+    local old = GEN[key]
+    if type(old) == "table" and type(old.Unload) == "function" then
+        pcall(old.Unload)
+    end
+end
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then return end
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+if not PlayerGui then return end
+
+-- Remove only known legacy hub-owned roots during re-execution.
+for _, name in ipairs({"UltimateV11", "UltimateV12", "UltimateHub13", "UltimateHub14", "UltimateHub14_FOV", "UltimateHub_ESP", "UltESP"}) do
+    local object = PlayerGui:FindFirstChild(name)
+    if object then object:Destroy() end
+end
+local CoreGui = game:GetService("CoreGui")
+local legacyEsp = CoreGui:FindFirstChild("UltESP")
+if legacyEsp then legacyEsp:Destroy() end
+
+local Hub = {
+    Version = VERSION,
+    Build = BUILD,
+    Unloaded = false,
+    LastError = "None",
+    ConnectionCount = 0,
+    StartedAt = os.clock(),
+    State = {
+        Loaded = false,
+        Unloading = false,
+        MenuVisible = true,
+        Character = nil,
+        Humanoid = nil,
+        RootPart = nil,
+    },
+}
+GEN[GLOBAL_NAME] = Hub
+
+--==============================================================
+-- CONFIG / DEFAULTS
+--==============================================================
+
+local Config = {
+    UI = {
+        Visible = true, Notifications = true, Scale = 1,
+        Transparency = 0, AnimationSpeed = 0.15, NotificationDuration = 3,
+        FPSCounter = false, PingCounter = false,
+        PerformanceMode = false, LowFPSMode = false,
+        AutoSave = true, AutoRestoreFeatures = true,
+        CompactMode = false,
+    },
+    Movement = {
+        SpeedEnabled = false, Speed = 16,
+        JumpEnabled = false, JumpPower = 50,
+        Fly = false, FlySpeed = 80,
+        Noclip = false, InfiniteJump = false,
+        BunnyHop = false, BunnyHopDelay = 0.08, BunnyHopMinSpeed = 8,
+        AutoSprint = false, SprintSpeed = 24,
+        CFrameSpeed = false, CFrameSpeedValue = 2,
+        NoFallDamage = false,
+        GravityEnabled = false, Gravity = 196.2,
+    },
+    Combat = {
+        Aimbot = false, FOV = 120, Smoothness = 15,
+        TeamCheck = true, VisibilityCheck = false,
+        TargetPart = "Head", MaxDistance = 1000, ShowFOV = true,
+        Triggerbot = false, TriggerbotDelay = 0.05, TriggerbotTeamCheck = true,
+        Prediction = false, PredictionAmount = 0.12,
+        IgnoreAccessories = true, IgnoreTransparentParts = true, RaycastDistance = 5000,
+        TargetPriority = "Nearest To Crosshair", TargetLock = false,
+        LockKey = Enum.KeyCode.X,
+    },
+    Visuals = {
+        ESP = false, Name = true, Health = true, Distance = true, TeamCheck = true,
+        BoxESP = false, BoxStyle = "2D Box",
+        Tracers = false, TracerThickness = 1,
+        Skeleton = false,
+        Chams = false, VisibleColor = Color3.fromRGB(60,220,120),
+        HiddenColor = Color3.fromRGB(245,70,90), FillTransparency = 0.55, OutlineTransparency = 0.1,
+        TeamColor = false,
+        DistanceCircle = false, DistanceRadius = 100,
+        Crosshair = false, CrosshairSize = 8, CrosshairThickness = 2, CrosshairGap = 4,
+        CrosshairColor = Color3.fromRGB(255,255,255), CrosshairRotation = 0,
+        CrosshairDynamic = false, CrosshairDot = false,
+    },
+    World = {
+        FullBright = false,
+        TimeControl = false, ClockTime = 14,
+        AmbientControl = false, Ambient = Color3.fromRGB(128,128,128),
+        OutdoorAmbient = Color3.fromRGB(128,128,128),
+        FogControl = false, FogStart = 0, FogEnd = 100000,
+        FOVChanger = false, FOV = 90, CameraShakeReduction = false,
+    },
+    Utility = {
+        AntiAFK = false, ServerHopBusy = false,
+    },
+    -- Keybinds are part of the persisted/default config because the GUI,
+    -- status panel, save/load code and input dispatcher all use them.
+    Keybinds = {
+        ToggleHub = Enum.KeyCode.RightShift,
+        ToggleFly = Enum.KeyCode.F,
+        ToggleNoclip = Enum.KeyCode.N,
+        ToggleAimbot = Enum.KeyCode.Q,
+        ToggleESP = Enum.KeyCode.Insert,
+        LockKey = Enum.KeyCode.X,
+    },
+    Profiles = {Active = "Custom"},
+    Debug = false,
+}
+
+
+local function copy(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for k, v in pairs(value) do out[k] = copy(v) end
+    return out
+end
+
+local Defaults = copy(Config)
+
+local function clampNumber(value, minValue, maxValue, fallback)
+    value = tonumber(value)
+    if not value or value ~= value then return fallback end
+    return math.clamp(value, minValue, maxValue)
+end
+
+local function validateConfig()
+    -- Rebuild missing sections/keys before any nested access. This makes
+    -- malformed persisted profiles recoverable instead of crashing startup.
+    for sectionName, defaultSection in pairs(Defaults) do
+        if type(defaultSection) == "table" then
+            if type(Config[sectionName]) ~= "table" then
+                Config[sectionName] = copy(defaultSection)
+            else
+                for key, defaultValue in pairs(defaultSection) do
+                    if Config[sectionName][key] == nil or typeof(Config[sectionName][key]) ~= typeof(defaultValue) then
+                        Config[sectionName][key] = copy(defaultValue)
+                    end
+                end
+            end
+        elseif Config[sectionName] == nil or typeof(Config[sectionName]) ~= typeof(defaultSection) then
+            Config[sectionName] = defaultSection
+        end
+    end
+
+    local function num(section,key,min,max,fallback)
+        section[key] = clampNumber(section[key],min,max,fallback)
+    end
+    num(Config.UI,"Scale",0.7,1.5,1); num(Config.UI,"Transparency",0,0.85,0)
+    num(Config.UI,"AnimationSpeed",0.05,1,0.15); num(Config.UI,"NotificationDuration",1,15,3)
+    num(Config.Movement,"Speed",8,500,16); num(Config.Movement,"JumpPower",20,400,50)
+    num(Config.Movement,"FlySpeed",10,250,80); num(Config.Movement,"BunnyHopDelay",0.02,1,0.08)
+    num(Config.Movement,"BunnyHopMinSpeed",0,500,8); num(Config.Movement,"SprintSpeed",8,500,24)
+    num(Config.Movement,"CFrameSpeedValue",0.1,20,2); num(Config.Movement,"Gravity",0,500,196.2)
+    num(Config.Combat,"FOV",20,600,120); num(Config.Combat,"Smoothness",1,100,15)
+    num(Config.Combat,"MaxDistance",10,5000,1000); num(Config.Combat,"TriggerbotDelay",0,1,0.05)
+    num(Config.Combat,"PredictionAmount",0,1,0.12); num(Config.Combat,"RaycastDistance",10,10000,5000)
+    if typeof(Config.Combat.LockKey)~="EnumItem" or Config.Combat.LockKey.EnumType~=Enum.KeyCode then Config.Combat.LockKey=Defaults.Combat.LockKey end
+    if Config.Keybinds and typeof(Config.Keybinds.LockKey)=="EnumItem" then Config.Combat.LockKey=Config.Keybinds.LockKey end
+    Config.Utility.ServerHopBusy=false
+    num(Config.Visuals,"TracerThickness",0.5,5,1); num(Config.Visuals,"DistanceRadius",10,1000,100)
+    num(Config.Visuals,"CrosshairSize",2,40,8); num(Config.Visuals,"CrosshairThickness",1,8,2); num(Config.Visuals,"CrosshairGap",0,30,4)
+    num(Config.Visuals,"FillTransparency",0,1,0.55); num(Config.Visuals,"OutlineTransparency",0,1,0.1)
+    num(Config.World,"ClockTime",0,24,14); num(Config.World,"FogStart",0,1000000,0); num(Config.World,"FogEnd",1,1000000,100000)
+    num(Config.World,"FOV",30,120,90)
+    if type(Config.Debug)~="boolean" then Config.Debug=Defaults.Debug end
+    if type(Config.UI.CompactMode)~="boolean" then Config.UI.CompactMode=Defaults.UI.CompactMode end
+
+    local keybindDefaults = Defaults.Keybinds
+    if type(Config.Keybinds)~="table" then Config.Keybinds=copy(keybindDefaults) end
+    for key,defaultValue in pairs(keybindDefaults) do
+        if typeof(Config.Keybinds[key])~="EnumItem"
+            or Config.Keybinds[key].EnumType~=Enum.KeyCode then
+            Config.Keybinds[key]=defaultValue
+        end
+    end
+
+    local enums = {
+        {Config.Combat,"TargetPart",{"Head","UpperTorso","HumanoidRootPart"},"Head"},
+        {Config.Combat,"TargetPriority",{"Closest","Lowest Health","Nearest To Crosshair","Lowest Distance"},"Nearest To Crosshair"},
+        {Config.Visuals,"BoxStyle",{"2D Box","Corner Box","Bounding Box"},"2D Box"},
+    }
+    for _,item in ipairs(enums) do
+        local sec,key,allowed,fallback=item[1],item[2],item[3],item[4]; local valid=false
+        for _,v in ipairs(allowed) do if sec[key]==v then valid=true break end end
+        if not valid then sec[key]=fallback end
+    end
+    for sectionName,defaultSection in pairs(Defaults) do
+        if type(defaultSection)=="table" and type(Config[sectionName])=="table" then
+            for key,defaultValue in pairs(defaultSection) do
+                local value=Config[sectionName][key]
+                local compatible=(typeof(value)==typeof(defaultValue))
+                if not compatible then Config[sectionName][key]=copy(defaultValue) end
+            end
+        end
+    end
+end
+
+--==============================================================
+-- CLEANUP MANAGER
+--==============================================================
+
+local Cleanup = {Connections = {}, Instances = {}, Threads = {}, Functions = {}}
+
+function Cleanup:AddConnection(connection, bucket)
+    if not connection then return nil end
+    bucket = bucket or "default"
+    self.Connections[bucket] = self.Connections[bucket] or {}
+    table.insert(self.Connections[bucket], connection)
+    Hub.ConnectionCount += 1
+    return connection
+end
+
+function Cleanup:RemoveConnection(connection, bucket)
+    bucket = bucket or "default"
+    local list = self.Connections[bucket]
+    if not list then return false end
+    for i = #list, 1, -1 do
+        if list[i] == connection then
+            table.remove(list, i)
+            pcall(function() connection:Disconnect() end)
+            Hub.ConnectionCount = math.max(0, Hub.ConnectionCount - 1)
+            if #list == 0 then self.Connections[bucket] = nil end
+            return true
+        end
+    end
+    return false
+end
+
+function Cleanup:AddInstance(instance, bucket)
+    if not instance then return nil end
+    bucket = bucket or "default"
+    self.Instances[bucket] = self.Instances[bucket] or {}
+    table.insert(self.Instances[bucket], instance)
+    return instance
+end
+
+function Cleanup:AddThread(thread, bucket)
+    if not thread then return nil end
+    bucket = bucket or "default"
+    self.Threads[bucket] = self.Threads[bucket] or {}
+    table.insert(self.Threads[bucket], thread)
+    return thread
+end
+
+function Cleanup:AddFunction(fn, bucket)
+    bucket = bucket or "default"
+    self.Functions[bucket] = self.Functions[bucket] or {}
+    table.insert(self.Functions[bucket], fn)
+    return fn
+end
+
+function Cleanup:RemoveThread(bucket, thread)
+    local list = self.Threads[bucket]
+    if not list then return end
+    for i=#list,1,-1 do
+        if list[i]==thread then
+            table.remove(list,i)
+            return
+        end
+    end
+end
+
+function Cleanup:DisconnectBucket(bucket)
+    local list = self.Connections[bucket]
+    if not list then return end
+    for i = #list, 1, -1 do
+        local c = list[i]
+        if c then pcall(function() c:Disconnect() end) end
+        list[i] = nil
+        Hub.ConnectionCount = math.max(0, Hub.ConnectionCount - 1)
+    end
+    self.Connections[bucket] = nil
+end
+
+function Cleanup:DestroyBucket(bucket)
+    local list = self.Instances[bucket]
+    if not list then return end
+    for i = #list, 1, -1 do
+        local object = list[i]
+        if object and object.Parent then object:Destroy() end
+        list[i] = nil
+    end
+    self.Instances[bucket] = nil
+end
+
+function Cleanup:CancelBucket(bucket)
+    local list = self.Threads[bucket]
+    if not list then return end
+    for i = #list, 1, -1 do
+        local thread = list[i]
+        if thread then pcall(task.cancel, thread) end
+        list[i] = nil
+    end
+    self.Threads[bucket] = nil
+end
+
+function Cleanup:RunBucket(bucket)
+    local list = self.Functions[bucket]
+    if not list then return end
+    for i = #list, 1, -1 do
+        local fn = list[i]
+        if fn then pcall(fn) end
+        list[i] = nil
+    end
+    self.Functions[bucket] = nil
+end
+
+function Cleanup:Clear(bucket)
+    self:DisconnectBucket(bucket)
+    self:CancelBucket(bucket)
+    self:DestroyBucket(bucket)
+    self:RunBucket(bucket)
+end
+
+function Cleanup:All()
+    local buckets = {}
+    for k in pairs(self.Connections) do buckets[k] = true end
+    for k in pairs(self.Instances) do buckets[k] = true end
+    for k in pairs(self.Threads) do buckets[k] = true end
+    for k in pairs(self.Functions) do buckets[k] = true end
+    for k in pairs(buckets) do self:Clear(k) end
+end
+
+local PlayerList = Players:GetPlayers()
+Cleanup:AddConnection(Players.PlayerAdded:Connect(function(player)
+    PlayerList[#PlayerList + 1] = player
+end), "playercache")
+
+local function removeFromPlayerList(player)
+    for i = #PlayerList, 1, -1 do
+        if PlayerList[i] == player then
+            table.remove(PlayerList, i)
+            break
+        end
+    end
+end
+
+local function safe(label, fn, ...)
+    local args = table.pack(...)
+    local ok, result = xpcall(function()
+        return fn(table.unpack(args, 1, args.n))
+    end, debug.traceback)
+    if not ok then
+        Hub.LastError = tostring(label) .. ": " .. tostring(result)
+        return false, result
+    end
+    return true, result
+end
+
+--==============================================================
+-- NOTIFICATIONS
+--==============================================================
+
+local Notify = {Queue = {}, Active = 0, Last = {}, Container = nil, PruneCounter = 0}
+
+function Hub.Notify(kind, message, duration)
+    if Hub.Unloaded or not Config.UI.Notifications then return end
+    kind = tostring(kind or "Info")
+    message = tostring(message or "")
+    duration = clampNumber(duration, 1, 12, Config.UI.NotificationDuration)
+    local key = kind .. "|" .. message
+    local now = os.clock()
+    if Notify.Last[key] and now - Notify.Last[key] < 1.2 then return end
+    Notify.Last[key] = now
+    -- Keep the duplicate-suppression cache bounded during long sessions.
+    self.PruneCounter = self.PruneCounter + 1
+    if self.PruneCounter >= 64 then
+        self.PruneCounter = 0
+        local cutoff = now - 30
+        for cachedKey, timestamp in pairs(self.Last) do
+            if timestamp < cutoff then
+                self.Last[cachedKey] = nil
+            end
+        end
+    end
+    table.insert(Notify.Queue, {Kind = kind, Message = message, Duration = duration})
+    Notify:Process()
+end
+
+function Notify:Process()
+    if self.Active >= 4 then return end
+    local item = table.remove(self.Queue, 1)
+    if not item or not self.Container then return end
+    self.Active += 1
+
+    local thread
+    thread = task.spawn(function()
+        if Hub.Unloaded or not self.Container then
+            self.Active -= 1
+            return
+        end
+        local colors = {
+            Success = Color3.fromRGB(60,220,130),
+            Warning = Color3.fromRGB(245,190,60),
+            Error = Color3.fromRGB(245,70,90),
+            Info = Color3.fromRGB(80,190,255),
+        }
+        local card = Instance.new("Frame")
+        card.Size = UDim2.new(1,0,0,62)
+        card.BackgroundColor3 = Color3.fromRGB(20,17,32)
+        card.BorderSizePixel = 0
+        card.Parent = self.Container
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0,10)
+        local stroke = Instance.new("UIStroke", card)
+        stroke.Color = colors[item.Kind] or colors.Info
+        stroke.Transparency = 0.2
+
+        local title = Instance.new("TextLabel")
+        title.Size = UDim2.new(1,-24,0,18)
+        title.Position = UDim2.new(0,12,0,6)
+        title.BackgroundTransparency = 1
+        title.Text = item.Kind
+        title.TextColor3 = stroke.Color
+        title.TextSize = 12
+        title.Font = Enum.Font.GothamBold
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = card
+
+        local body = Instance.new("TextLabel")
+        body.Size = UDim2.new(1,-24,0,32)
+        body.Position = UDim2.new(0,12,0,25)
+        body.BackgroundTransparency = 1
+        body.Text = item.Message
+        body.TextColor3 = Color3.fromRGB(225,220,235)
+        body.TextSize = 11
+        body.Font = Enum.Font.Gotham
+        body.TextWrapped = true
+        body.TextXAlignment = Enum.TextXAlignment.Left
+        body.Parent = card
+
+        card.Position = UDim2.new(1,10,0,0)
+        local enter = TweenService:Create(card, TweenInfo.new(Config.UI.AnimationSpeed), {Position = UDim2.new(0,0,0,0)})
+        enter:Play()
+        enter.Completed:Wait()
+        task.wait(item.Duration)
+        if card.Parent then
+            local leave = TweenService:Create(card, TweenInfo.new(Config.UI.AnimationSpeed), {Position = UDim2.new(1,10,0,0)})
+            leave:Play()
+            leave.Completed:Wait()
+        end
+        if card.Parent then card:Destroy() end
+        self.Active = math.max(0, self.Active - 1)
+        Cleanup:RemoveThread("notifications", thread)
+        self:Process()
+    end)
+    Cleanup:AddThread(thread, "notifications")
+end
+
+--==============================================================
+-- CHARACTER MANAGER
+--==============================================================
+
+local Features = {}
+local TargetFilter -- forward declaration: visual/combat features are defined before its implementation.
+local Character = {
+    Current = nil,
+    Humanoid = nil,
+    Root = nil,
+    Original = {},
+}
+
+local function getCharacter()
+    local character = LocalPlayer.Character
+    return character and character.Parent and character or nil
+end
+
+local function getHumanoid(character)
+    character = character or getCharacter()
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid") or nil
+    return humanoid and humanoid.Parent and humanoid or nil
+end
+
+local function getRoot(character)
+    character = character or getCharacter()
+    local root = character and character:FindFirstChild("HumanoidRootPart") or nil
+    return root and root:IsA("BasePart") and root.Parent and root or nil
+end
+
+local function getCamera()
+    local camera = workspace.CurrentCamera
+    return camera and camera.Parent and camera or nil
+end
+
+function Character:Cache(humanoid)
+    if not humanoid then return end
+    self.Original = {
+        WalkSpeed = humanoid.WalkSpeed,
+        UseJumpPower = humanoid.UseJumpPower,
+        JumpPower = humanoid.JumpPower,
+        JumpHeight = humanoid.JumpHeight,
+    }
+end
+
+function Character:Refresh()
+    self.Current = LocalPlayer.Character
+    self.Humanoid = getHumanoid(self.Current)
+    self.Root = getRoot(self.Current)
+    Hub.State.Character = self.Current
+    Hub.State.Humanoid = self.Humanoid
+    Hub.State.RootPart = self.Root
+    if self.Humanoid then self:Cache(self.Humanoid) end
+end
+
+function Character:RestoreAll()
+    local h = self.Humanoid
+    if not h or not h.Parent then return end
+    if self.Original.WalkSpeed ~= nil then h.WalkSpeed = self.Original.WalkSpeed end
+    if self.Original.UseJumpPower ~= nil then h.UseJumpPower = self.Original.UseJumpPower end
+    if self.Original.JumpPower ~= nil then h.JumpPower = self.Original.JumpPower end
+    if self.Original.JumpHeight ~= nil then h.JumpHeight = self.Original.JumpHeight end
+end
+
+function Character:RestoreSpeed()
+    local h = self.Humanoid
+    if h and h.Parent and self.Original.WalkSpeed ~= nil then h.WalkSpeed = self.Original.WalkSpeed end
+end
+
+function Character:RestoreJump()
+    local h = self.Humanoid
+    if not h or not h.Parent then return end
+    if self.Original.UseJumpPower ~= nil then h.UseJumpPower = self.Original.UseJumpPower end
+    if self.Original.JumpPower ~= nil then h.JumpPower = self.Original.JumpPower end
+    if self.Original.JumpHeight ~= nil then h.JumpHeight = self.Original.JumpHeight end
+end
+
+function Character:ApplyMovement()
+    local h = self.Humanoid
+    if not h or not h.Parent then return end
+    if Config.Movement.SpeedEnabled then h.WalkSpeed = Config.Movement.Speed end
+    if Config.Movement.JumpEnabled then
+        h.UseJumpPower = true
+        h.JumpPower = Config.Movement.JumpPower
+    end
+end
+
+--==============================================================
+-- CENTRAL UPDATE MANAGER
+--==============================================================
+
+local UpdateManager = {Tasks = {}, Connection = nil}
+
+function UpdateManager:Register(name, interval, callback)
+    self:Unregister(name)
+    self.Tasks[name] = {
+        Interval = math.max(0.01, interval or 0.1),
+        Elapsed = 0,
+        Callback = callback,
+    }
+    self:Start()
+end
+
+function UpdateManager:Unregister(name)
+    self.Tasks[name] = nil
+    if next(self.Tasks) == nil then
+        self:Stop()
+    end
+end
+
+function UpdateManager:Start()
+    if self.Connection or next(self.Tasks) == nil then return end
+    self.Connection = Cleanup:AddConnection(RunService.Heartbeat:Connect(function(delta)
+        if Hub.Unloaded then return end
+
+        local performanceMultiplier = Config.UI.LowFPSMode and 2
+            or (Config.UI.PerformanceMode and 1.5 or 1)
+
+        for name, taskData in pairs(self.Tasks) do
+            taskData.Elapsed += delta
+            if taskData.Elapsed >= taskData.Interval * performanceMultiplier then
+                local elapsed = taskData.Elapsed
+                taskData.Elapsed = 0
+
+                local ok, err = xpcall(function()
+                    taskData.Callback(elapsed)
+                end, debug.traceback)
+
+                if not ok then
+                    Hub.LastError = "Update[" .. name .. "]: " .. tostring(err)
+                    self.Tasks[name] = nil
+                    pcall(function()
+                        Hub.Notify("Error", name .. " update disabled.", 2)
+                    end)
+                end
+            end
+        end
+
+        if next(self.Tasks) == nil then
+            self:Stop()
+        end
+    end), "update_manager")
+end
+
+function UpdateManager:Stop()
+    local connection = self.Connection
+    self.Connection = nil
+    if connection then
+        Cleanup:RemoveConnection(connection, "update_manager")
+    end
+end
+
+function UpdateManager:Clear()
+    table.clear(self.Tasks)
+    self:Stop()
+end
+
+
+--==============================================================
+-- FEATURE MANAGERS
+--==============================================================
+
+Features.Speed = {}
+function Features.Speed:Enable()
+    Config.Movement.SpeedEnabled = true
+    Character:ApplyMovement()
+end
+function Features.Speed:Disable()
+    Config.Movement.SpeedEnabled = false
+    Character:RestoreSpeed()
+end
+function Features.Speed:Apply()
+    Character:ApplyMovement()
+end
+
+Features.Jump = {}
+function Features.Jump:Enable()
+    Config.Movement.JumpEnabled = true
+    Character:ApplyMovement()
+end
+function Features.Jump:Disable()
+    Config.Movement.JumpEnabled = false
+    Character:RestoreJump()
+end
+function Features.Jump:Apply()
+    Character:ApplyMovement()
+end
+
+local Mobile = {Forward=false, Back=false, Left=false, Right=false, Up=false, Down=false}
+
+Features.Fly = {}
+function Features.Fly:DestroyMovers()
+    local root = getRoot(LocalPlayer.Character)
+    if not root then return end
+    local bv = root:FindFirstChild("UltimateHub_FlyVelocity")
+    local bg = root:FindFirstChild("UltimateHub_FlyGyro")
+    if bv then bv:Destroy() end
+    if bg then bg:Destroy() end
+end
+function Features.Fly:Disable()
+    Config.Movement.Fly = false
+    Cleanup:Clear("fly")
+    self:DestroyMovers()
+end
+function Features.Fly:Enable()
+    Config.Movement.Fly = true
+    Cleanup:Clear("fly")
+    self:DestroyMovers()
+    local root = getRoot(LocalPlayer.Character)
+    local humanoid = getHumanoid(LocalPlayer.Character)
+    if not root or not humanoid then return "pending" end
+
+    local bv = Instance.new("BodyVelocity")
+    bv.Name = "UltimateHub_FlyVelocity"
+    bv.MaxForce = Vector3.new(1e9,1e9,1e9)
+    bv.P = 5000
+    bv.Velocity = Vector3.zero
+    bv.Parent = root
+    Cleanup:AddInstance(bv, "fly")
+
+    local bg = Instance.new("BodyGyro")
+    bg.Name = "UltimateHub_FlyGyro"
+    bg.MaxTorque = Vector3.new(1e9,1e9,1e9)
+    bg.P = 5000
+    bg.CFrame = workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()
+    bg.Parent = root
+    Cleanup:AddInstance(bg, "fly")
+
+    Cleanup:AddConnection(RunService.RenderStepped:Connect(function()
+        if Hub.Unloaded or not Config.Movement.Fly then return end
+        local currentRoot = getRoot(LocalPlayer.Character)
+        local currentHumanoid = getHumanoid(LocalPlayer.Character)
+        local camera = workspace.CurrentCamera
+        if not currentRoot or not currentHumanoid or not camera then return end
+        -- Character lifecycle owns respawn/rebinding. Re-enabling the feature
+        -- from RenderStepped here could schedule a new task every frame while
+        -- the old root is invalid, creating duplicate movers/connections.
+        if currentRoot ~= root then
+            return
+        end
+
+        local direction = Vector3.zero
+        if UIS:IsKeyDown(Enum.KeyCode.W) or Mobile.Forward then direction += camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) or Mobile.Back then direction -= camera.CFrame.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) or Mobile.Left then direction -= camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) or Mobile.Right then direction += camera.CFrame.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) or Mobile.Up then direction += Vector3.yAxis end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or Mobile.Down then direction -= Vector3.yAxis end
+        if direction.Magnitude > 0 then direction = direction.Unit end
+        bv.Velocity = direction * Config.Movement.FlySpeed
+        bg.CFrame = camera.CFrame
+    end), "fly")
+end
+
+Features.Noclip = {Previous = {}}
+function Features.Noclip:Restore()
+    for part, value in pairs(self.Previous) do
+        if part and part.Parent then part.CanCollide = value end
+    end
+    self.Previous = {}
+end
+function Features.Noclip:Disable()
+    self:Restore()
+    Config.Movement.Noclip = false
+    Cleanup:Clear("noclip")
+end
+function Features.Noclip:Enable()
+    self:Restore()
+    Config.Movement.Noclip = true
+    Cleanup:Clear("noclip")
+    self.Previous = {}
+
+    local function applyPart(object)
+        if not Config.Movement.Noclip or not object:IsA("BasePart") then return end
+        if self.Previous[object] == nil then
+            self.Previous[object] = object.CanCollide
+        end
+        object.CanCollide = false
+    end
+
+    local character = LocalPlayer.Character
+    if character then
+        for _, object in ipairs(character:GetDescendants()) do
+            applyPart(object)
+        end
+        Cleanup:AddConnection(character.DescendantAdded:Connect(applyPart), "noclip")
+    end
+end
+
+Features.InfiniteJump = {}
+function Features.InfiniteJump:Disable()
+    Config.Movement.InfiniteJump = false
+    Cleanup:Clear("infinitejump")
+end
+function Features.InfiniteJump:Enable()
+    Config.Movement.InfiniteJump = true
+    Cleanup:Clear("infinitejump")
+    Cleanup:AddConnection(UIS.JumpRequest:Connect(function()
+        if not Config.Movement.InfiniteJump then return end
+        local h = getHumanoid(LocalPlayer.Character)
+        if h and h.Health > 0 then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end), "infinitejump")
+end
+
+Features.FullBright = {Snapshot = nil}
+function Features.FullBright:Disable()
+    Config.World.FullBright = false
+    Cleanup:Clear("fullbright")
+    if self.Snapshot then
+        for property, value in pairs(self.Snapshot) do Lighting[property] = value end
+    end
+    self.Snapshot = nil
+end
+function Features.FullBright:Enable()
+    if self.Snapshot then return end
+    self.Snapshot = {
+        Ambient=Lighting.Ambient,
+        OutdoorAmbient=Lighting.OutdoorAmbient,
+        Brightness=Lighting.Brightness,
+        ClockTime=Lighting.ClockTime,
+        FogEnd=Lighting.FogEnd,
+        GlobalShadows=Lighting.GlobalShadows,
+        ExposureCompensation=Lighting.ExposureCompensation,
+    }
+    Config.World.FullBright = true
+    Lighting.Ambient = Color3.new(1,1,1)
+    Lighting.OutdoorAmbient = Color3.new(1,1,1)
+    Lighting.Brightness = 2.5
+    Lighting.ClockTime = 14
+    Lighting.FogEnd = 1e9
+    Lighting.GlobalShadows = false
+    Lighting.ExposureCompensation = 0
+end
+
+-- Forward declarations used by extension modules.
+local Gui = {}
+local ConfigStore = {Dirty=false}
+local Theme = nil
+local hasFileApi
+local fpsValue = 0
+local syncFeatures
+--==============================================================
+-- MOVEMENT EXTENSIONS
+--==============================================================
+
+Features.BunnyHop={}
+function Features.BunnyHop:Disable() Config.Movement.BunnyHop=false; UpdateManager:Unregister("BunnyHop"); Cleanup:Clear("bunnyhop") end
+function Features.BunnyHop:Enable()
+    Config.Movement.BunnyHop=true; Cleanup:Clear("bunnyhop")
+    local lastJump=0
+    UpdateManager:Register("BunnyHop",0.03,function()
+        local h=getHumanoid(LocalPlayer.Character); local root=getRoot(LocalPlayer.Character)
+        if not h or not root or h.Health<=0 or root.AssemblyLinearVelocity.Magnitude<Config.Movement.BunnyHopMinSpeed then return end
+        if os.clock()-lastJump>=Config.Movement.BunnyHopDelay and h.FloorMaterial~=Enum.Material.Air then
+            h.Jump=true; lastJump=os.clock()
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("BunnyHop") end,"bunnyhop")
+end
+
+Features.AutoSprint={}
+function Features.AutoSprint:Disable() Config.Movement.AutoSprint=false; UpdateManager:Unregister("AutoSprint"); Cleanup:Clear("autosprint"); Character:ApplyMovement() end
+function Features.AutoSprint:Enable()
+    Config.Movement.AutoSprint=true; Cleanup:Clear("autosprint")
+    UpdateManager:Register("AutoSprint",0.1,function()
+        local h=getHumanoid(LocalPlayer.Character)
+        if not h or h.Health<=0 then return end
+        local moving=h.MoveDirection.Magnitude>0.05
+        if moving then h.WalkSpeed=Config.Movement.SprintSpeed elseif not Config.Movement.SpeedEnabled then Character:RestoreSpeed() end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("AutoSprint") end,"autosprint")
+end
+
+Features.CFrameSpeed={}
+function Features.CFrameSpeed:Disable() Config.Movement.CFrameSpeed=false; UpdateManager:Unregister("CFrameSpeed"); Cleanup:Clear("cframespeed") end
+function Features.CFrameSpeed:Enable()
+    Config.Movement.CFrameSpeed=true; Cleanup:Clear("cframespeed")
+    UpdateManager:Register("CFrameSpeed",0.03,function(dt)
+        local h=getHumanoid(LocalPlayer.Character); local root=getRoot(LocalPlayer.Character)
+        if not h or not root or h.Health<=0 then return end
+        local move=h.MoveDirection
+        if move.Magnitude>0.01 then root.CFrame += move*Config.Movement.CFrameSpeedValue*math.clamp(dt*60,0.5,2) end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("CFrameSpeed") end,"cframespeed")
+end
+
+Features.NoFallDamage={}
+function Features.NoFallDamage:Disable() Config.Movement.NoFallDamage=false; Cleanup:Clear("nofalldamage") end
+function Features.NoFallDamage:Enable()
+    Config.Movement.NoFallDamage=true; Cleanup:Clear("nofalldamage")
+    local h=getHumanoid(LocalPlayer.Character)
+    if not h then return "pending" end
+    Cleanup:AddConnection(h.StateChanged:Connect(function(_,new)
+        if not Config.Movement.NoFallDamage then return end
+        if new==Enum.HumanoidStateType.Landed then
+            local root=getRoot(LocalPlayer.Character)
+            if root then
+                local v=root.AssemblyLinearVelocity
+                root.AssemblyLinearVelocity=Vector3.new(v.X,0,v.Z)
+            end
+        end
+    end),"nofalldamage")
+end
+
+Features.Gravity={Snapshot=nil}
+function Features.Gravity:Disable()
+    Config.Movement.GravityEnabled=false; Cleanup:Clear("gravity"); UpdateManager:Unregister("Gravity")
+    if self.Snapshot~=nil then pcall(function() workspace.Gravity=self.Snapshot end) end; self.Snapshot=nil
+end
+function Features.Gravity:Enable()
+    Config.Movement.GravityEnabled=true; Cleanup:Clear("gravity")
+    if self.Snapshot==nil then self.Snapshot=workspace.Gravity end
+    pcall(function() workspace.Gravity=Config.Movement.Gravity end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Gravity") end,"gravity")
+end
+
+--==============================================================
+-- COMBAT EXTENSIONS
+--==============================================================
+
+Features.Triggerbot={RaycastParams=RaycastParams.new(), IgnoreList={}}
+function Features.Triggerbot:Disable() Config.Combat.Triggerbot=false; UpdateManager:Unregister("Triggerbot"); Cleanup:Clear("triggerbot") end
+function Features.Triggerbot:Enable()
+    Config.Combat.Triggerbot=true; Cleanup:Clear("triggerbot")
+    local last=0
+    UpdateManager:Register("Triggerbot",0.04,function()
+        if os.clock()-last<Config.Combat.TriggerbotDelay then return end
+        local camera=workspace.CurrentCamera; if not camera then return end
+        local mouse=UIS:GetMouseLocation()
+        local ray=camera:ViewportPointToRay(mouse.X,mouse.Y)
+        local params=self.RaycastParams
+        local ignore=self.IgnoreList
+        ignore[1]=LocalPlayer.Character
+        ignore[2]=nil
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances=ignore
+        local result=workspace:Raycast(ray.Origin,ray.Direction*Config.Combat.RaycastDistance,params)
+        if result then
+            local model=result.Instance:FindFirstAncestorOfClass("Model")
+            local player=model and Players:GetPlayerFromCharacter(model)
+            if player and player~=LocalPlayer and (not Config.Combat.TriggerbotTeamCheck or TargetFilter:IsEnemy(player, Config.Combat.TriggerbotTeamCheck)) then
+                local click=GEN.mouse1click or GEN.mouse1press or _G.mouse1click or _G.mouse1press
+                if type(click)=="function" then pcall(click); last=os.clock() end
+            end
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Triggerbot") end,"triggerbot")
+end
+
+Features.Aimbot = {LockedPlayer = nil}
+
+function Features.Aimbot:Disable()
+    Config.Combat.Aimbot = false
+    self.LockedPlayer = nil
+    Cleanup:Clear("aimbot")
+end
+
+function Features.Aimbot:Enable()
+    Config.Combat.Aimbot = true
+    Cleanup:Clear("aimbot")
+
+    -- Camera-facing updates belong on RenderStepped so the camera is adjusted
+    -- immediately before rendering. Cleanup keeps this connection idempotent.
+    local connection = RunService.RenderStepped:Connect(function()
+        if Hub.Unloaded or not Config.Combat.Aimbot then return end
+
+        local camera = getCamera()
+        if not camera then
+            self.LockedPlayer = nil
+            return
+        end
+
+        local player, part
+
+        if Config.Combat.TargetLock and self.LockedPlayer then
+            local valid, lockedPart = TargetFilter:Valid(self.LockedPlayer)
+            if valid and lockedPart then
+                player, part = self.LockedPlayer, lockedPart
+            else
+                self.LockedPlayer = nil
+            end
+        end
+
+        if not player then
+            player, part = TargetFilter:Select()
+            if Config.Combat.TargetLock then
+                self.LockedPlayer = player
+            end
+        end
+
+        if not player or not part or not part.Parent then
+            return
+        end
+
+        -- Revalidate immediately before touching the camera. This closes the
+        -- race where a character/target changes between selection and aiming.
+        local valid, currentPart = TargetFilter:Valid(player)
+        if not valid or not currentPart then
+            if self.LockedPlayer == player then
+                self.LockedPlayer = nil
+            end
+            return
+        end
+        part = currentPart
+
+        local targetPosition = part.Position
+        if Config.Combat.Prediction then
+            local velocity = part.AssemblyLinearVelocity
+            local predictionAmount = math.max(0, tonumber(Config.Combat.PredictionAmount) or 0)
+            targetPosition += velocity * predictionAmount
+        end
+
+        local origin = camera.CFrame.Position
+        local direction = targetPosition - origin
+        if direction.Magnitude <= 0.001 then return end
+
+        local desired = CFrame.lookAt(origin, targetPosition)
+        local smoothness = tonumber(Config.Combat.Smoothness)
+        if smoothness == nil then smoothness = 15 end
+        local alpha = math.clamp(smoothness / 100, 0, 1)
+
+        if alpha <= 0 then
+            return
+        end
+
+        camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+    end)
+
+    Cleanup:AddConnection(connection, "aimbot")
+end
+
+Features.TargetLock={}
+function Features.TargetLock:Disable()
+    Config.Combat.TargetLock=false
+    Features.Aimbot.LockedPlayer=nil
+    Cleanup:Clear("targetlock")
+end
+function Features.TargetLock:Enable()
+    Config.Combat.TargetLock=true
+    Features.Aimbot.LockedPlayer = nil
+    Cleanup:Clear("targetlock")
+end
+
+--==============================================================
+-- VISUAL EXTENSIONS
+--==============================================================
+
+local DrawingAvailable=type(Drawing)=="table" and type(Drawing.new)=="function"
+local VisualObjects={Boxes={},Tracers={},Skeletons={}}
+
+local function destroyVisualSet(set)
+    for _,obj in pairs(set) do
+        if type(obj)=="table" then for _,v in pairs(obj) do pcall(function() v:Remove() end) end else pcall(function() obj:Remove() end) end
+    end
+    table.clear(set)
+end
+local function makeLine()
+    if not DrawingAvailable then return nil end
+    local ok,obj=pcall(Drawing.new,"Line"); if not ok then return nil end
+    obj.Visible=false; return obj
+end
+local function removeVisualFrom(set,player)
+    local data=set[player]
+    if data then
+        if type(data)=="table" then for _,v in pairs(data) do pcall(function() v:Remove() end) end else pcall(function() data:Remove() end) end
+        set[player]=nil
+    end
+end
+local function removeVisual(player)
+    removeVisualFrom(VisualObjects.Boxes,player)
+    removeVisualFrom(VisualObjects.Tracers,player)
+    removeVisualFrom(VisualObjects.Skeletons,player)
+end
+
+Features.BoxESP={}
+function Features.BoxESP:Disable() Config.Visuals.BoxESP=false; UpdateManager:Unregister("BoxESP"); Cleanup:Clear("boxesp"); destroyVisualSet(VisualObjects.Boxes) end
+function Features.BoxESP:Enable()
+    Config.Visuals.BoxESP=true; Cleanup:Clear("boxesp")
+    if not DrawingAvailable then Hub.Notify("Warning","Box ESP requires a Drawing-capable environment.",3); return false end
+    UpdateManager:Register("BoxESP",0.08,function()
+        local camera=workspace.CurrentCamera; if not camera then return end
+        for _,p in ipairs(PlayerList) do
+            if p~=LocalPlayer and TargetFilter:IsVisualEnemy(p) then
+                local char=p.Character; local root=getRoot(char); local hum=getHumanoid(char)
+                local data=VisualObjects.Boxes[p]
+                if not data then data={}; for i=1,8 do data[i]=makeLine() end; VisualObjects.Boxes[p]=data end
+                if root and hum and hum.Health>0 then
+                    local cf,size=char:GetBoundingBox()
+                    local good=true
+                    local q1,on1=camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(-size.X/2,-size.Y/2,-size.Z/2)))
+                    local q2,on2=camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(size.X/2,-size.Y/2,-size.Z/2)))
+                    local q3,on3=camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(size.X/2,size.Y/2,-size.Z/2)))
+                    local q4,on4=camera:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(-size.X/2,size.Y/2,-size.Z/2)))
+                    if not on1 or q1.Z<=0 or not on2 or q2.Z<=0 or not on3 or q3.Z<=0 or not on4 or q4.Z<=0 then
+                        good=false
+                    end
+                    if good then
+                        local pts1,pts2,pts3,pts4=Vector2.new(q1.X,q1.Y),Vector2.new(q2.X,q2.Y),Vector2.new(q3.X,q3.Y),Vector2.new(q4.X,q4.Y)
+                        local color=Config.Visuals.TeamColor and (p.TeamColor.Color) or Theme.Cyan
+                        if Config.Visuals.BoxStyle=="Corner Box" then
+                            local minX,maxX=math.huge,-math.huge
+                            local minY,maxY=math.huge,-math.huge
+                            minX=math.min(pts1.X,pts2.X,pts3.X,pts4.X)
+                            maxX=math.max(pts1.X,pts2.X,pts3.X,pts4.X)
+                            minY=math.min(pts1.Y,pts2.Y,pts3.Y,pts4.Y)
+                            maxY=math.max(pts1.Y,pts2.Y,pts3.Y,pts4.Y)
+                            local cx=(maxX-minX)*0.28
+                            local cy=(maxY-minY)*0.28
+                            local fromX1,fromX2=minX,maxX
+                            local topY,bottomY=minY,maxY
+                            local a,b,c,d,e,f,g,h=data[1],data[2],data[3],data[4],data[5],data[6],data[7],data[8]
+                            if a then a.From=Vector2.new(fromX1,topY); a.To=Vector2.new(fromX1+cx,topY); a.Color=color; a.Thickness=1; a.Visible=true end
+                            if b then b.From=Vector2.new(fromX1,topY); b.To=Vector2.new(fromX1,topY+cy); b.Color=color; b.Thickness=1; b.Visible=true end
+                            if c then c.From=Vector2.new(fromX2,topY); c.To=Vector2.new(fromX2-cx,topY); c.Color=color; c.Thickness=1; c.Visible=true end
+                            if d then d.From=Vector2.new(fromX2,topY); d.To=Vector2.new(fromX2,topY+cy); d.Color=color; d.Thickness=1; d.Visible=true end
+                            if e then e.From=Vector2.new(fromX1,bottomY); e.To=Vector2.new(fromX1+cx,bottomY); e.Color=color; e.Thickness=1; e.Visible=true end
+                            if f then f.From=Vector2.new(fromX1,bottomY); f.To=Vector2.new(fromX1,bottomY-cy); f.Color=color; f.Thickness=1; f.Visible=true end
+                            if g then g.From=Vector2.new(fromX2,bottomY); g.To=Vector2.new(fromX2-cx,bottomY); g.Color=color; g.Thickness=1; g.Visible=true end
+                            if h then h.From=Vector2.new(fromX2,bottomY); h.To=Vector2.new(fromX2,bottomY-cy); h.Color=color; h.Thickness=1; h.Visible=true end
+                        else
+                            if data[1] then data[1].From=pts1; data[1].To=pts2; data[1].Color=color; data[1].Thickness=1; data[1].Visible=true end
+                            if data[2] then data[2].From=pts2; data[2].To=pts3; data[2].Color=color; data[2].Thickness=1; data[2].Visible=true end
+                            if data[3] then data[3].From=pts3; data[3].To=pts4; data[3].Color=color; data[3].Thickness=1; data[3].Visible=true end
+                            if data[4] then data[4].From=pts4; data[4].To=pts1; data[4].Color=color; data[4].Thickness=1; data[4].Visible=true end
+                            for i=5,8 do if data[i] then data[i].Visible=false end end
+                        end
+                    else for _,line in ipairs(data) do if line then line.Visible=false end end end
+                else for _,line in ipairs(data) do if line then line.Visible=false end end end
+            else removeVisualFrom(VisualObjects.Boxes,p) end
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("BoxESP") end,"boxesp")
+end
+
+Features.Tracers={}
+function Features.Tracers:Disable() Config.Visuals.Tracers=false; UpdateManager:Unregister("Tracers"); Cleanup:Clear("tracers"); destroyVisualSet(VisualObjects.Tracers) end
+function Features.Tracers:Enable()
+    Config.Visuals.Tracers=true; Cleanup:Clear("tracers")
+    if not DrawingAvailable then Hub.Notify("Warning","Tracer ESP requires a Drawing-capable environment.",3); return false end
+    UpdateManager:Register("Tracers",0.08,function()
+        local camera=workspace.CurrentCamera; if not camera then return end
+        local viewport=camera.ViewportSize; local origin=Vector2.new(viewport.X/2,viewport.Y)
+        for _,p in ipairs(PlayerList) do
+            if p~=LocalPlayer and TargetFilter:IsVisualEnemy(p) then
+                local root=getRoot(p.Character); local line=VisualObjects.Tracers[p] or makeLine(); VisualObjects.Tracers[p]=line
+                if root and line then
+                    local pos,on=camera:WorldToViewportPoint(root.Position)
+                    line.From=origin
+                    line.To=Vector2.new(pos.X,pos.Y)
+                    line.Thickness=Config.Visuals.TracerThickness
+                    line.Color=Config.Visuals.TeamColor and p.TeamColor.Color or Theme.Cyan
+                    line.Visible=on and pos.Z>0
+                elseif line then
+                    line.Visible=false
+                end
+            elseif VisualObjects.Tracers[p] then pcall(function() VisualObjects.Tracers[p]:Remove() end); VisualObjects.Tracers[p]=nil end
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Tracers") end,"tracers")
+end
+
+local skeletonMap={{"Head","UpperTorso"},{"UpperTorso","LowerTorso"},{"UpperTorso","LeftUpperArm"},{"LeftUpperArm","LeftLowerArm"},{"LeftLowerArm","LeftHand"},{"UpperTorso","RightUpperArm"},{"RightUpperArm","RightLowerArm"},{"RightLowerArm","RightHand"},{"LowerTorso","LeftUpperLeg"},{"LeftUpperLeg","LeftLowerLeg"},{"LeftLowerLeg","LeftFoot"},{"LowerTorso","RightUpperLeg"},{"RightUpperLeg","RightLowerLeg"},{"RightLowerLeg","RightFoot"}}
+Features.Skeleton={}
+function Features.Skeleton:Disable() Config.Visuals.Skeleton=false; UpdateManager:Unregister("Skeleton"); Cleanup:Clear("skeleton"); destroyVisualSet(VisualObjects.Skeletons) end
+function Features.Skeleton:Enable()
+    Config.Visuals.Skeleton=true; Cleanup:Clear("skeleton")
+    if not DrawingAvailable then Hub.Notify("Warning","Skeleton ESP requires a Drawing-capable environment.",3); return false end
+    UpdateManager:Register("Skeleton",0.1,function()
+        local camera=workspace.CurrentCamera; if not camera then return end
+        for _,p in ipairs(PlayerList) do
+            if p~=LocalPlayer and TargetFilter:IsVisualEnemy(p) and p.Character then
+                local data=VisualObjects.Skeletons[p]
+                if not data then data={}; for i=1,#skeletonMap do data[i]=makeLine() end; VisualObjects.Skeletons[p]=data end
+                for i,pair in ipairs(skeletonMap) do
+                    local a=p.Character:FindFirstChild(pair[1]); local b=p.Character:FindFirstChild(pair[2]); local line=data[i]
+                    if line and a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+                        local pa,oa=camera:WorldToViewportPoint(a.Position); local pb,ob=camera:WorldToViewportPoint(b.Position)
+                        line.From=Vector2.new(pa.X,pa.Y); line.To=Vector2.new(pb.X,pb.Y); line.Color=Config.Visuals.TeamColor and p.TeamColor.Color or Theme.Cyan; line.Thickness=1; line.Visible=oa and ob and pa.Z>0 and pb.Z>0
+                    elseif line then
+                        line.Visible=false
+                    end
+                end
+            else removeVisualFrom(VisualObjects.Skeletons,p) end
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Skeleton") end,"skeleton")
+end
+
+Features.Chams={Objects={}}
+function Features.Chams:Disable()
+    Config.Visuals.Chams=false; Cleanup:Clear("chams")
+    for p,h in pairs(self.Objects) do pcall(function() h:Destroy() end) end; table.clear(self.Objects)
+end
+function Features.Chams:Enable()
+    Config.Visuals.Chams=true; Cleanup:Clear("chams")
+    UpdateManager:Register("Chams",0.2,function()
+        for _,p in ipairs(PlayerList) do
+            if p~=LocalPlayer and TargetFilter:IsVisualEnemy(p) and p.Character then
+                local h=self.Objects[p]
+                if not h or not h.Parent then h=Instance.new("Highlight"); h.Name="UltimateHub_Chams_"..p.UserId; h.Adornee=p.Character; h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop; h.Parent=Gui.Screen or p.Character; self.Objects[p]=h end
+                h.FillColor=Config.Visuals.TeamColor and p.TeamColor.Color or Config.Visuals.VisibleColor; h.OutlineColor=Config.Visuals.HiddenColor; h.FillTransparency=Config.Visuals.FillTransparency; h.OutlineTransparency=Config.Visuals.OutlineTransparency
+            elseif self.Objects[p] then self.Objects[p]:Destroy(); self.Objects[p]=nil end
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Chams") end,"chams")
+end
+
+Features.DistanceCircle={}
+function Features.DistanceCircle:Disable() Config.Visuals.DistanceCircle=false; Cleanup:Clear("distancecircle"); if Gui.DistanceCircle then Gui.DistanceCircle:Destroy(); Gui.DistanceCircle=nil end end
+function Features.DistanceCircle:Enable()
+    Config.Visuals.DistanceCircle=true; Cleanup:Clear("distancecircle")
+    if not Gui.Screen then return end
+    if not Gui.DistanceCircle then
+        local f=Instance.new("Frame"); f.Name="DistanceCircle"; f.AnchorPoint=Vector2.new(0.5,0.5); f.BackgroundTransparency=1; corner(f,999); stroke(f,Theme.Cyan,1,0.35); f.Parent=Gui.Screen; Gui.DistanceCircle=f
+    end
+    UpdateManager:Register("DistanceCircle",0.1,function()
+        local cam=workspace.CurrentCamera; if not cam or not Gui.DistanceCircle then return end
+        local mouse=UIS:GetMouseLocation(); Gui.DistanceCircle.Position=UDim2.fromOffset(mouse.X,mouse.Y)
+        local pixels=math.clamp(Config.Visuals.DistanceRadius,10,1000)
+        Gui.DistanceCircle.Size=UDim2.fromOffset(pixels*2,pixels*2)
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("DistanceCircle") end,"distancecircle")
+end
+
+Features.Crosshair={}
+function Features.Crosshair:Disable() Config.Visuals.Crosshair=false; Cleanup:Clear("crosshair"); if Gui.Crosshair then Gui.Crosshair:Destroy(); Gui.Crosshair=nil end end
+function Features.Crosshair:Enable()
+    Config.Visuals.Crosshair=true; Cleanup:Clear("crosshair")
+    if not Gui.Screen then return end
+    if not Gui.Crosshair then
+        local c=Instance.new("Frame"); c.Name="Crosshair"; c.AnchorPoint=Vector2.new(0.5,0.5); c.BackgroundTransparency=1; c.Size=UDim2.fromOffset(1,1); c.Parent=Gui.Screen; Gui.Crosshair=c
+        local parts={}
+        for i=1,4 do local l=Instance.new("Frame"); l.BorderSizePixel=0; l.BackgroundColor3=Config.Visuals.CrosshairColor; l.Parent=c; parts[i]=l end
+        local dot=Instance.new("Frame"); dot.BorderSizePixel=0; dot.BackgroundColor3=Config.Visuals.CrosshairColor; dot.Parent=c; parts[5]=dot
+        Gui.CrosshairParts=parts
+    end
+    UpdateManager:Register("Crosshair",0.1,function()
+        local c=Gui.Crosshair; if not c then return end
+        local m=UIS:GetMouseLocation(); c.Position=UDim2.fromOffset(m.X,m.Y)
+        local dynamic=0
+        if Config.Visuals.CrosshairDynamic then local h=getHumanoid(LocalPlayer.Character); dynamic=h and h.MoveDirection.Magnitude*4 or 0 end
+        local s=Config.Visuals.CrosshairSize+dynamic; local th=Config.Visuals.CrosshairThickness; local g=Config.Visuals.CrosshairGap+dynamic
+        local p=Gui.CrosshairParts
+        p[1].Size=UDim2.fromOffset(s,th); p[1].Position=UDim2.fromOffset(-s-g,-th/2)
+        p[2].Size=UDim2.fromOffset(s,th); p[2].Position=UDim2.fromOffset(g,-th/2)
+        p[3].Size=UDim2.fromOffset(th,s); p[3].Position=UDim2.fromOffset(-th/2,-s-g)
+        p[4].Size=UDim2.fromOffset(th,s); p[4].Position=UDim2.fromOffset(-th/2,g)
+        p[5].Size=UDim2.fromOffset(Config.Visuals.CrosshairDot and th*2 or 0,Config.Visuals.CrosshairDot and th*2 or 0); p[5].Position=UDim2.fromOffset(-th, -th)
+        for _,x in ipairs(p) do x.BackgroundColor3=Config.Visuals.CrosshairColor end
+        c.Rotation=Config.Visuals.CrosshairRotation
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Crosshair") end,"crosshair")
+end
+
+--==============================================================
+-- WORLD / UTILITY
+--==============================================================
+
+Features.TimeControl={Snapshot=nil}
+function Features.TimeControl:Disable()
+    Config.World.TimeControl=false; Cleanup:Clear("timecontrol"); UpdateManager:Unregister("TimeControl")
+    if self.Snapshot then pcall(function() Lighting.ClockTime=self.Snapshot end) end; self.Snapshot=nil
+end
+function Features.TimeControl:Enable()
+    Config.World.TimeControl=true; Cleanup:Clear("timecontrol")
+    if not self.Snapshot then self.Snapshot=Lighting.ClockTime end
+    UpdateManager:Register("TimeControl",0.5,function() pcall(function() Lighting.ClockTime=Config.World.ClockTime end) end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("TimeControl") end,"timecontrol")
+end
+
+Features.AmbientControl={Snapshot=nil}
+function Features.AmbientControl:Disable()
+    Config.World.AmbientControl=false; Cleanup:Clear("ambient"); UpdateManager:Unregister("AmbientControl")
+    if self.Snapshot then pcall(function() Lighting.Ambient=self.Snapshot.A; Lighting.OutdoorAmbient=self.Snapshot.O end) end; self.Snapshot=nil
+end
+function Features.AmbientControl:Enable()
+    Config.World.AmbientControl=true; Cleanup:Clear("ambient")
+    if not self.Snapshot then self.Snapshot={A=Lighting.Ambient,O=Lighting.OutdoorAmbient} end
+    UpdateManager:Register("AmbientControl",0.5,function() pcall(function() Lighting.Ambient=Config.World.Ambient; Lighting.OutdoorAmbient=Config.World.OutdoorAmbient end) end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("AmbientControl") end,"ambient")
+end
+
+Features.FogControl={Snapshot=nil}
+function Features.FogControl:Disable()
+    Config.World.FogControl=false; Cleanup:Clear("fogcontrol"); UpdateManager:Unregister("FogControl")
+    if self.Snapshot then pcall(function() Lighting.FogStart=self.Snapshot.S; Lighting.FogEnd=self.Snapshot.E end) end; self.Snapshot=nil
+end
+function Features.FogControl:Enable()
+    Config.World.FogControl=true; Cleanup:Clear("fogcontrol")
+    if not self.Snapshot then self.Snapshot={S=Lighting.FogStart,E=Lighting.FogEnd} end
+    UpdateManager:Register("FogControl",0.5,function() pcall(function() Lighting.FogStart=Config.World.FogStart; Lighting.FogEnd=Config.World.FogEnd end) end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("FogControl") end,"fogcontrol")
+end
+
+Features.FOV={Snapshot=nil}
+function Features.FOV:Disable()
+    Config.World.FOVChanger=false; Cleanup:Clear("fovchanger"); UpdateManager:Unregister("FOVChanger")
+    if self.Snapshot and workspace.CurrentCamera then pcall(function() workspace.CurrentCamera.FieldOfView=self.Snapshot end) end; self.Snapshot=nil
+end
+function Features.FOV:Enable()
+    Config.World.FOVChanger=true; Cleanup:Clear("fovchanger")
+    local cam=workspace.CurrentCamera; if cam and not self.Snapshot then self.Snapshot=cam.FieldOfView end
+    UpdateManager:Register("FOVChanger",0.1,function() local c=workspace.CurrentCamera; if c then pcall(function() c.FieldOfView=Config.World.FOV end) end end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("FOVChanger") end,"fovchanger")
+end
+
+Features.CameraShakeReduction={}
+function Features.CameraShakeReduction:Disable() Config.World.CameraShakeReduction=false; Cleanup:Clear("camerashake"); UpdateManager:Unregister("CameraShakeReduction") end
+function Features.CameraShakeReduction:Enable()
+    Config.World.CameraShakeReduction=true; Cleanup:Clear("camerashake")
+    UpdateManager:Register("CameraShakeReduction",0.25,function()
+        local cam=workspace.CurrentCamera; if not cam then return end
+        for _,d in ipairs(cam:GetDescendants()) do
+            if d:IsA("BlurEffect") then d.Size=math.min(d.Size,2) end
+        end
+    end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("CameraShakeReduction") end,"camerashake")
+end
+
+Features.AntiAFK={}
+function Features.AntiAFK:Disable() Config.Utility.AntiAFK=false; Cleanup:Clear("antiafk") end
+function Features.AntiAFK:Enable()
+    Config.Utility.AntiAFK=true; Cleanup:Clear("antiafk")
+    local VirtualUser=game:GetService("VirtualUser")
+    if not LocalPlayer.Idled then Hub.Notify("Warning","Anti-AFK unavailable in this environment.",2); return false end
+    Cleanup:AddConnection(LocalPlayer.Idled:Connect(function()
+        if not Config.Utility.AntiAFK then return end
+        pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end)
+    end),"antiafk")
+end
+
+Features.ServerHop={}
+function Features.ServerHop:Disable() Config.Utility.ServerHopBusy=false; Cleanup:Clear("serverhop") end
+function Features.ServerHop:Rejoin()
+    if Config.Utility.ServerHopBusy then return end
+    Config.Utility.ServerHopBusy=true; Hub.Notify("Info","Rejoin started...",2)
+    local ok,err=pcall(function() TeleportService:Teleport(game.PlaceId,LocalPlayer) end)
+    if not ok then Config.Utility.ServerHopBusy=false; Hub.LastError=tostring(err); Hub.Notify("Error","Rejoin failed.",3) end
+end
+function Features.ServerHop:Hop()
+    if Config.Utility.ServerHopBusy then return end
+    Config.Utility.ServerHopBusy=true; Hub.Notify("Info","Server hop started...",2)
+    local request=GEN.request or GEN.http_request or rawget(_G,"request") or rawget(_G,"http_request") or (syn and syn.request)
+    local ok,err=pcall(function()
+        if type(request)~="function" then error("HTTP request API unavailable") end
+        local url="https://games.roblox.com/v1/games/"..tostring(game.PlaceId).."/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true"
+        local response=request({Url=url,Method="GET"})
+        local body=response and response.Body
+        if response and response.StatusCode and tonumber(response.StatusCode) and tonumber(response.StatusCode) >= 400 then
+            error("Server API returned HTTP "..tostring(response.StatusCode))
+        end
+        if type(body)~="string" then error("No server response") end
+        local data=HttpService:JSONDecode(body)
+        local choices={}
+        for _,server in ipairs(data.data or {}) do
+            if server.id and server.id~=game.JobId and (server.playing or 0)<(server.maxPlayers or 0) then table.insert(choices,server.id) end
+        end
+        if #choices==0 then error("No public server found") end
+        TeleportService:TeleportToPlaceInstance(game.PlaceId,choices[math.random(1,#choices)],LocalPlayer)
+    end)
+    if not ok then Config.Utility.ServerHopBusy=false; Hub.LastError=tostring(err); Hub.Notify("Error","Server hop unavailable or failed.",3) end
+end
+
+--==============================================================
+-- PERFORMANCE / PROFILE / FEATURE MANAGER
+--==============================================================
+
+local FeatureManager={Registry={}}
+function FeatureManager:Register(name,feature,configPath)
+    self.Registry[name]={Feature=feature,ConfigPath=configPath,Enabled=false}
+end
+function FeatureManager:IsEnabled(name) local r=self.Registry[name]; return r and r.Enabled==true or false end
+function FeatureManager:Enable(name)
+    local r=self.Registry[name]
+    if not r or type(r.Feature)~="table" or type(r.Feature.Enable)~="function" then
+        Hub.LastError="Feature["..tostring(name).."] has no valid implementation."
+        return false
+    end
+    if r.Enabled then return true end
+    local result
+    local ok,err=xpcall(function() result = r.Feature:Enable() end,debug.traceback)
+    if ok and result == false then
+        ok = false
+        err = "feature refused to enable"
+    end
+    if ok and result == "pending" then
+        r.Enabled = false
+        return true
+    end
+    if not ok then
+        r.Enabled=false
+        pcall(function() r.Feature:Disable() end)
+        Hub.LastError="Feature["..name.."]: "..tostring(err)
+        pcall(function() Hub.Notify("Error",name.." failed.",2) end)
+        return false
+    end
+    r.Enabled=true
+    return true
+end
+
+function FeatureManager:Disable(name)
+    local r=self.Registry[name]
+    if not r or type(r.Feature)~="table" or type(r.Feature.Disable)~="function" then
+        if r then r.Enabled=false end
+        return false
+    end
+    if not r.Enabled and not (r.Feature==Features.FullBright and Features.FullBright.Snapshot) then
+        return true
+    end
+    local ok,err=xpcall(function() r.Feature:Disable() end,debug.traceback)
+    if not ok then
+        Hub.LastError="Feature["..name.."]: "..tostring(err)
+    end
+    r.Enabled=false
+    return ok
+end
+
+function FeatureManager:Set(name, enabled, silent)
+    local desired = enabled == true
+    local ok = desired and self:Enable(name) or self:Disable(name)
+    if ok and not silent then
+        pcall(function() Hub.Notify(desired and "Success" or "Info", name..(desired and " enabled." or " disabled."), 1.5) end)
+    end
+    return ok
+end
+
+function FeatureManager:Toggle(name)
+    return self:Set(name, not self:IsEnabled(name))
+end
+function FeatureManager:DisableAll()
+    for name, r in pairs(self.Registry) do
+        local section, key = string.match(r.ConfigPath, "^([^%.]+)%.(.+)$")
+        local configured = section and Config[section] and Config[section][key] == true
+        if r.Enabled or configured then
+            self:Disable(name)
+        end
+    end
+end
+function FeatureManager:RestoreEnabled()
+    local names = {}
+    for name, r in pairs(self.Registry) do
+        if r.Enabled then
+            names[#names + 1] = name
+        end
+    end
+    for _, name in ipairs(names) do
+        self.Registry[name].Enabled = false
+        self:Enable(name)
+    end
+end
+function FeatureManager:RefreshStatesFromConfig()
+    for name,r in pairs(self.Registry) do
+        local section,key=string.match(r.ConfigPath,"^([^%.]+)%.(.+)$")
+        if name=="Performance" then
+            r.Enabled=Config.UI.FPSCounter or Config.UI.PingCounter
+        else
+            r.Enabled=section and Config[section] and Config[section][key]==true or false
+        end
+    end
+end
+function FeatureManager:StatusText()
+    local keymap={Fly="ToggleFly",Noclip="ToggleNoclip",Aimbot="ToggleAimbot",ESP="ToggleESP",TargetLock="LockKey"}
+    local out={}
+    for name,r in pairs(self.Registry) do
+        local key=keymap[name] and Config.Keybinds[keymap[name]] and Config.Keybinds[keymap[name]].Name or "-"
+        table.insert(out,string.format("%-22s %-3s  Key:%s",name,r.Enabled and "ON" or "OFF",key))
+    end
+    table.sort(out)
+    return table.concat(out,"\n")
+end
+
+FeatureManager:Register("Speed",Features.Speed,"Movement.SpeedEnabled")
+FeatureManager:Register("Jump",Features.Jump,"Movement.JumpEnabled")
+FeatureManager:Register("Fly",Features.Fly,"Movement.Fly")
+FeatureManager:Register("Noclip",Features.Noclip,"Movement.Noclip")
+FeatureManager:Register("InfiniteJump",Features.InfiniteJump,"Movement.InfiniteJump")
+FeatureManager:Register("BunnyHop",Features.BunnyHop,"Movement.BunnyHop")
+FeatureManager:Register("AutoSprint",Features.AutoSprint,"Movement.AutoSprint")
+FeatureManager:Register("CFrameSpeed",Features.CFrameSpeed,"Movement.CFrameSpeed")
+FeatureManager:Register("NoFallDamage",Features.NoFallDamage,"Movement.NoFallDamage")
+FeatureManager:Register("Gravity",Features.Gravity,"Movement.GravityEnabled")
+FeatureManager:Register("Aimbot",Features.Aimbot,"Combat.Aimbot")
+FeatureManager:Register("Triggerbot",Features.Triggerbot,"Combat.Triggerbot")
+FeatureManager:Register("TargetLock",Features.TargetLock,"Combat.TargetLock")
+FeatureManager:Register("ESP",Features.ESP,"Visuals.ESP")
+FeatureManager:Register("BoxESP",Features.BoxESP,"Visuals.BoxESP")
+FeatureManager:Register("Tracers",Features.Tracers,"Visuals.Tracers")
+FeatureManager:Register("Skeleton",Features.Skeleton,"Visuals.Skeleton")
+FeatureManager:Register("Chams",Features.Chams,"Visuals.Chams")
+FeatureManager:Register("DistanceCircle",Features.DistanceCircle,"Visuals.DistanceCircle")
+FeatureManager:Register("Crosshair",Features.Crosshair,"Visuals.Crosshair")
+FeatureManager:Register("FullBright",Features.FullBright,"World.FullBright")
+FeatureManager:Register("TimeControl",Features.TimeControl,"World.TimeControl")
+FeatureManager:Register("AmbientControl",Features.AmbientControl,"World.AmbientControl")
+FeatureManager:Register("FogControl",Features.FogControl,"World.FogControl")
+FeatureManager:Register("FOVChanger",Features.FOV,"World.FOVChanger")
+FeatureManager:Register("CameraShakeReduction",Features.CameraShakeReduction,"World.CameraShakeReduction")
+FeatureManager:Register("AntiAFK",Features.AntiAFK,"Utility.AntiAFK")
+
+Features.Performance={}
+function Features.Performance:Update()
+    if Gui.PerformancePanel then
+        local mem=0
+        pcall(function() mem=math.floor(collectgarbage("count")) end)
+        local ping="n/a"
+        pcall(function() ping=string.format("%.0f ms",LocalPlayer:GetNetworkPing()*1000) end)
+        local players=#PlayerList
+        local charState="n/a"; local h=getHumanoid(LocalPlayer.Character)
+        if h then charState=tostring(h:GetState()):gsub("Enum.HumanoidStateType.","") end
+        Gui.PerformancePanel.Text=string.format("FPS: %.0f\nPing: %s\nMemory: %d KB\nPlayers: %d\nCharacter: %s\nConnections: %d\nActive Features: %d",fpsValue,ping,mem,players,charState,Hub.ConnectionCount,select(2,self:CountActive()))
+    end
+end
+function Features.Performance:CountActive()
+    local n=0; for _,r in pairs(FeatureManager.Registry) do if r.Enabled then n+=1 end end; return true,n
+end
+function Features.Performance:Enable()
+    Cleanup:Clear("performance")
+    UpdateManager:Register("Performance",0.5,function() self:Update() end)
+    Cleanup:AddFunction(function() UpdateManager:Unregister("Performance") end,"performance")
+end
+function Features.Performance:Disable() Config.UI.FPSCounter=false; Config.UI.PingCounter=false; Cleanup:Clear("performance"); UpdateManager:Unregister("Performance") end
+FeatureManager:Register("Performance",Features.Performance,"UI.FPSCounter")
+
+local Profiles={Names={"Legit","Movement","Visual","Combat","Custom"}}
+local PROFILE_DIR="UltimateHub14_Profiles/"
+local function profilePath(name) return PROFILE_DIR..tostring(name)..".json" end
+local function ensureProfileFolder() if type(makefolder)=="function" then pcall(makefolder,PROFILE_DIR) end end
+function Profiles:Save(name)
+    name=name or Config.Profiles.Active; if name=="" then return false end
+    if not hasFileApi() then Hub.Notify("Warning","File API unavailable; profile kept in memory.",2); return false end
+    ensureProfileFolder()
+    local payload=serializeValue(Config); payload.__version=VERSION; payload.Keybinds={}
+    for k,v in pairs(Config.Keybinds) do payload.Keybinds[k]=v.Name end
+    local ok,encoded=pcall(function() return HttpService:JSONEncode(payload) end)
+    if not ok then Hub.LastError=tostring(encoded); return false end
+    local w,e=pcall(function() writefile(profilePath(name),encoded) end)
+    if not w then Hub.LastError=tostring(e); return false end
+    Config.Profiles.Active=name; ConfigStore:MarkDirty(); Hub.Notify("Success","Profile "..name.." saved.",2); return true
+end
+function Profiles:Load(name)
+    if not hasFileApi() or not isfile(profilePath(name)) then Hub.Notify("Warning","Profile not found.",2); return false end
+    local ok,data=pcall(function() return readfile(profilePath(name)) end); if not ok then return false end
+    local ok2,decoded=pcall(function() return HttpService:JSONDecode(data) end)
+    if not ok2 or type(decoded)~="table" then Hub.Notify("Error","Profile data is invalid.",2); return false end
+    decoded=deserializeValue(decoded)
+    Config=copy(Defaults)
+    for sec,vals in pairs(decoded) do
+        if sec~="__version" and type(vals)=="table" and type(Config[sec])=="table" then
+            for k,v in pairs(vals) do
+                if sec=="Keybinds" and type(v)=="string" and Enum.KeyCode[v] then Config.Keybinds[k]=Enum.KeyCode[v]
+                elseif Config[sec][k]~=nil and typeof(v)==typeof(Config[sec][k]) then Config[sec][k]=v end
+            end
+        end
+    end
+    validateConfig(); syncFeatures(); Config.Profiles.Active=name; ConfigStore:MarkDirty(); if Gui.Refresh then Gui:Refresh() end
+    Hub.Notify("Success","Profile "..name.." loaded.",2); return true
+end
+function Profiles:Delete(name)
+    name=tostring(name or "")
+    if name=="" then return false end
+    if hasFileApi() and isfile(profilePath(name)) then
+        local ok,err=pcall(function() delfile(profilePath(name)) end)
+        if ok then
+            if Config.Profiles.Active==name then Config.Profiles.Active="Custom" end
+            ConfigStore:MarkDirty()
+            Hub.Notify("Success","Profile deleted.",2)
+            if Gui.Refresh then Gui:Refresh() end
+            return true
+        end
+        Hub.LastError=tostring(err)
+    end
+    Hub.Notify("Warning","Profile not found.",2)
+    return false
+end
+function Profiles:Reset(name) local active=Config.Profiles.Active; Config=copy(Defaults); Config.Profiles.Active=name or active; validateConfig(); syncFeatures(); ConfigStore:MarkDirty(); if Gui.Refresh then Gui:Refresh() end; return self:Save(Config.Profiles.Active) end
+function Profiles:Export(name) return self:Save(name) end
+function Profiles:Import(name) return self:Load(name) end
+
+--==============================================================
+-- TARGET FILTER / AIMBOT
+--==============================================================
+
+TargetFilter = {
+    RaycastParams = RaycastParams.new(),
+    IgnoreList = {},
+}
+function TargetFilter:IsEnemy(player, teamCheck)
+    if player == LocalPlayer or not player or player.Parent ~= Players then return false end
+    if teamCheck == nil then teamCheck = Config.Combat.TeamCheck end
+    if teamCheck and LocalPlayer.Team ~= nil and player.Team ~= nil and LocalPlayer.Team == player.Team then
+        return false
+    end
+    return true
+end
+
+function TargetFilter:IsVisualEnemy(player)
+    return self:IsEnemy(player, Config.Visuals.TeamCheck)
+end
+
+function TargetFilter:GetPart(character)
+    if not character or not character.Parent then return nil end
+
+    local requested = Config.Combat.TargetPart
+    local part = requested and character:FindFirstChild(requested)
+    if part and part:IsA("BasePart") and part.Parent == character then
+        return part
+    end
+
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if root and root:IsA("BasePart") and root.Parent == character then
+        return root
+    end
+
+    return nil
+end
+
+function TargetFilter:Visible(part)
+    if not Config.Combat.VisibilityCheck then return true end
+
+    local camera = getCamera()
+    if not camera or not part or not part.Parent then return false end
+
+    local origin = camera.CFrame.Position
+    local delta = part.Position - origin
+    local maxRayDistance = math.max(0, tonumber(Config.Combat.RaycastDistance) or 0)
+    if delta.Magnitude > maxRayDistance then return false end
+
+    local params = self.RaycastParams
+    local ignore = self.IgnoreList
+    table.clear(ignore)
+    ignore[1] = LocalPlayer.Character
+
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = ignore
+
+    -- Ignore a small bounded number of non-blocking instances without
+    -- allocating a new table for each raycast.
+    for _ = 1, 4 do
+        local result = workspace:Raycast(origin, delta, params)
+        if not result then return true end
+
+        local instance = result.Instance
+        if instance:IsDescendantOf(part.Parent) then
+            return true
+        end
+
+        local accessory = Config.Combat.IgnoreAccessories
+            and instance:FindFirstAncestorOfClass("Accessory")
+        local transparent = Config.Combat.IgnoreTransparentParts
+            and instance:IsA("BasePart")
+            and instance.Transparency >= 0.95
+
+        if not accessory and not transparent then
+            return false
+        end
+
+        local ignored = accessory or instance
+        local nextIndex = #ignore + 1
+        if nextIndex > 8 then
+            return false
+        end
+
+        ignore[nextIndex] = ignored
+        params.FilterDescendantsInstances = ignore
+    end
+
+    return false
+end
+
+function TargetFilter:Valid(player)
+    if not self:IsEnemy(player, Config.Combat.TeamCheck) then return false end
+
+    local character = player.Character
+    if not character or not character.Parent then return false end
+
+    local humanoid = getHumanoid(character)
+    if not humanoid or humanoid.Health <= 0 then return false end
+
+    local part = self:GetPart(character)
+    if not part or not part:IsDescendantOf(character) then return false end
+
+    local localRoot = getRoot(LocalPlayer.Character)
+    local maxDistance = math.max(0, tonumber(Config.Combat.MaxDistance) or 0)
+    if not localRoot or localRoot.Parent == nil then return false end
+    if (localRoot.Position - part.Position).Magnitude > maxDistance then return false end
+
+    if not self:Visible(part) then return false end
+
+    return true, part, humanoid
+end
+
+function TargetFilter:Select()
+    local camera = getCamera()
+    if not camera then return nil end
+
+    local viewport = camera.ViewportSize
+    local centerX = viewport.X * 0.5
+    local centerY = viewport.Y * 0.5
+    local fovRadius = math.max(0, tonumber(Config.Combat.FOV) or 0)
+    local fovRadiusSquared = fovRadius * fovRadius
+    local fovEnabled = fovRadius > 0
+    local priority = Config.Combat.TargetPriority
+
+    local best, bestPart = nil, nil
+    local bestPrimary = math.huge
+    local bestScreenDistance = math.huge
+    local bestWorldDistance = math.huge
+    local bestHealth = math.huge
+    local bestUserId = math.huge
+
+    for _, player in ipairs(PlayerList) do
+        local valid, part, humanoid = self:Valid(player)
+        if valid and part and humanoid then
+            local screen = camera:WorldToViewportPoint(part.Position)
+            if screen.Z > 0 and screen.X >= 0 and screen.X <= viewport.X
+                and screen.Y >= 0 and screen.Y <= viewport.Y then
+
+                local dx = screen.X - centerX
+                local dy = screen.Y - centerY
+                local screenDistanceSquared = dx * dx + dy * dy
+
+                if not fovEnabled or screenDistanceSquared <= fovRadiusSquared then
+                    local localRoot = getRoot(LocalPlayer.Character)
+                    local worldDistance = localRoot
+                        and (localRoot.Position - part.Position).Magnitude
+                        or math.huge
+                    local health = humanoid.Health
+                    local userId = player.UserId
+
+                    local primary
+                    if priority == "Closest" or priority == "Lowest Distance" then
+                        primary = worldDistance
+                    elseif priority == "Lowest Health" then
+                        primary = health
+                    else
+                        -- Default and "Nearest To Crosshair": screen-space distance.
+                        primary = screenDistanceSquared
+                    end
+
+                    local better = false
+                    if primary < bestPrimary then
+                        better = true
+                    elseif primary == bestPrimary then
+                        if screenDistanceSquared < bestScreenDistance then
+                            better = true
+                        elseif screenDistanceSquared == bestScreenDistance then
+                            if worldDistance < bestWorldDistance then
+                                better = true
+                            elseif worldDistance == bestWorldDistance then
+                                if health < bestHealth then
+                                    better = true
+                                elseif health == bestHealth and userId < bestUserId then
+                                    better = true
+                                end
+                            end
+                        end
+                    end
+
+                    if better or best == nil then
+                        bestPrimary = primary
+                        bestScreenDistance = screenDistanceSquared
+                        bestWorldDistance = worldDistance
+                        bestHealth = health
+                        bestUserId = userId
+                        best = player
+                        bestPart = part
+                    end
+                end
+            end
+        end
+    end
+
+    return best, bestPart
+end
+TargetFilter.Closest=TargetFilter.Select
+
+--==============================================================
+-- ESP
+--==============================================================
+
+Features.ESP = {Objects = {}, Container = nil}
+function Features.ESP:Remove(player)
+    local data = self.Objects[player]
+    if not data then return end
+    if data.Gui then data.Gui:Destroy() end
+    self.Objects[player] = nil
+end
+function Features.ESP:Clear()
+    for player in pairs(self.Objects) do
+        self:Remove(player)
+    end
+end
+function Features.ESP:Create(player)
+    if player == LocalPlayer or self.Objects[player] or not self.Container then return end
+    local gui = Instance.new("BillboardGui")
+    gui.Name = "ESP_" .. tostring(player.UserId)
+    gui.Size = UDim2.new(0,220,0,62)
+    gui.StudsOffset = Vector3.new(0,3.3,0)
+    gui.AlwaysOnTop = true
+    gui.Parent = self.Container
+
+    local name = Instance.new("TextLabel")
+    name.Size = UDim2.new(1,0,0,18)
+    name.BackgroundTransparency = 1
+    name.TextColor3 = Color3.fromRGB(100,220,255)
+    name.TextSize = 13
+    name.Font = Enum.Font.GothamBold
+    name.TextStrokeTransparency = 0.45
+    name.Parent = gui
+
+    local distance = Instance.new("TextLabel")
+    distance.Size = UDim2.new(1,0,0,15)
+    distance.Position = UDim2.new(0,0,0,18)
+    distance.BackgroundTransparency = 1
+    distance.TextColor3 = Color3.fromRGB(255,220,90)
+    distance.TextSize = 11
+    distance.Font = Enum.Font.Gotham
+    distance.TextStrokeTransparency = 0.55
+    distance.Parent = gui
+
+    local healthBg = Instance.new("Frame")
+    healthBg.Size = UDim2.new(0.65,0,0,5)
+    healthBg.Position = UDim2.new(0.175,0,0,37)
+    healthBg.BackgroundColor3 = Color3.fromRGB(45,45,52)
+    healthBg.BorderSizePixel = 0
+    healthBg.Parent = gui
+    Instance.new("UICorner",healthBg).CornerRadius = UDim.new(1,0)
+
+    local health = Instance.new("Frame")
+    health.Size = UDim2.new(1,0,1,0)
+    health.BackgroundColor3 = Color3.fromRGB(60,220,120)
+    health.BorderSizePixel = 0
+    health.Parent = healthBg
+    Instance.new("UICorner",health).CornerRadius = UDim.new(1,0)
+
+    self.Objects[player] = {
+        Gui=gui, Name=name, Distance=distance,
+        HealthBg=healthBg, Health=health
+    }
+end
+function Features.ESP:Update(player, localRoot)
+    if player == LocalPlayer then return end
+    if Config.Visuals.TeamCheck and not TargetFilter:IsVisualEnemy(player) then
+        self:Remove(player)
+        return
+    end
+
+    local character = player.Character
+    local humanoid = getHumanoid(character)
+    local root = getRoot(character)
+    if not character or not humanoid or humanoid.Health <= 0 or not root then
+        self:Remove(player)
+        return
+    end
+
+    if not self.Objects[player] then
+        self:Create(player)
+    end
+    local data = self.Objects[player]
+    if not data then return end
+
+    data.Gui.Adornee = root
+    data.Name.Visible = Config.Visuals.Name
+    data.Name.Text = player.DisplayName ~= "" and player.DisplayName or player.Name
+    data.Name.TextColor3 = (Config.Visuals.TeamColor and player.Team)
+        and player.TeamColor.Color
+        or Color3.fromRGB(100,220,255)
+
+    data.Distance.Visible = Config.Visuals.Distance and localRoot ~= nil
+    if data.Distance.Visible then
+        data.Distance.Text = string.format("%dm", math.floor((localRoot.Position-root.Position).Magnitude))
+    end
+
+    data.HealthBg.Visible = Config.Visuals.Health
+    if data.HealthBg.Visible then
+        local pct = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth,1),0,1)
+        data.Health.Size = UDim2.new(pct,0,1,0)
+        data.Health.BackgroundColor3 = Color3.fromRGB(
+            math.floor(255*(1-pct)),
+            math.floor(220*pct),
+            60
+        )
+    end
+end
+function Features.ESP:Refresh()
+    if not Config.Visuals.ESP then
+        self:Clear()
+        return
+    end
+    local localRoot = getRoot(LocalPlayer.Character)
+    for _, player in ipairs(PlayerList) do
+        self:Update(player, localRoot)
+    end
+end
+function Features.ESP:Disable()
+    Config.Visuals.ESP = false
+    Cleanup:Clear("esp")
+    self:Clear()
+end
+function Features.ESP:Enable()
+    Config.Visuals.ESP = true
+    Cleanup:Clear("esp")
+    self:Refresh()
+
+    Cleanup:AddConnection(Players.PlayerAdded:Connect(function(player)
+        if Config.Visuals.ESP then
+            self:Update(player, getRoot(LocalPlayer.Character))
+            Cleanup:AddConnection(player.CharacterAdded:Connect(function()
+                if Config.Visuals.ESP then
+                    self:Update(player, getRoot(LocalPlayer.Character))
+                end
+            end), "esp")
+        end
+    end), "esp")
+
+    for _, player in ipairs(PlayerList) do
+        if player ~= LocalPlayer then
+            Cleanup:AddConnection(player.CharacterAdded:Connect(function()
+                if Config.Visuals.ESP then
+                    self:Update(player, getRoot(LocalPlayer.Character))
+                end
+            end), "esp")
+        end
+    end
+
+    UpdateManager:Register("ESP",0.12,function()
+        if not Config.Visuals.ESP then return end
+        local localRoot = getRoot(LocalPlayer.Character)
+        -- Only update already-tracked ESP objects. Player/character lifecycle
+        -- events create/remove entries, avoiding a full player scan every tick.
+        for player in pairs(self.Objects) do
+            self:Update(player, localRoot)
+        end
+    end)
+    Cleanup:AddFunction(function()
+        UpdateManager:Unregister("ESP")
+    end,"esp")
+end
+
+--==============================================================
+-- GUI HELPERS
+--==============================================================
+
+Theme = {
+    Accent=Color3.fromRGB(138,43,226), Accent2=Color3.fromRGB(255,20,147),
+    Cyan=Color3.fromRGB(0,220,255), Green=Color3.fromRGB(60,220,130),
+    Red=Color3.fromRGB(245,70,90), Yellow=Color3.fromRGB(245,205,75),
+    Background=Color3.fromRGB(11,9,19), Surface=Color3.fromRGB(20,17,32),
+    Surface2=Color3.fromRGB(31,26,47), Text=Color3.fromRGB(242,238,250),
+    Muted=Color3.fromRGB(165,158,180),
+}
+
+Gui.Controls={}; Gui.Pages={}; Gui.Tabs={}; Gui.Screen=nil; Gui.Main=nil; Gui.Mobile=nil; Gui.FOV=nil; Gui.SyncFOVUpdater=nil
+
+-- Central menu API: every UI/input path uses these functions as the single source of truth.
+function Hub.SetMenuVisible(visible)
+    visible = visible == true
+    Config.UI.Visible = visible
+    Hub.State.MenuVisible = visible
+    if Gui.Main and Gui.Main.Parent then
+        Gui.Main.Visible = visible
+    end
+    return visible
+end
+
+function Hub.ToggleMenu()
+    return Hub.SetMenuVisible(not Hub.IsMenuVisible())
+end
+
+function Hub.IsMenuVisible()
+    if Gui.Main and Gui.Main.Parent then
+        return Gui.Main.Visible == true
+    end
+    return Config.UI.Visible == true
+end
+-- ConfigStore forward declaration already initialized above
+local CONFIG_FILE = "UltimateHub14_Config.json"
+
+local function corner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0,radius)
+    c.Parent = parent
+    return c
+end
+
+local function stroke(parent, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.Parent = parent
+    return s
+end
+
+local function label(parent, text, size, color, font)
+    local x = Instance.new("TextLabel")
+    x.BackgroundTransparency = 1
+    x.Text = text
+    x.TextColor3 = color or Theme.Text
+    x.TextSize = size or 12
+    x.Font = font or Enum.Font.Gotham
+    x.TextXAlignment = Enum.TextXAlignment.Left
+    x.Parent = parent
+    return x
+end
+
+local function makeButton(parent, text, callback, height)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1,0,0,height or 38)
+    b.BackgroundColor3 = Theme.Surface2
+    b.Text = text
+    b.TextColor3 = Theme.Text
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = false
+    b.Parent = parent
+    corner(b,9); stroke(b,Theme.Accent,1,0.75)
+    Cleanup:AddConnection(b.MouseEnter:Connect(function()
+        TweenService:Create(b,TweenInfo.new(Config.UI.AnimationSpeed),{BackgroundColor3=Theme.Surface2:Lerp(Theme.Accent,0.2)}):Play()
+    end),"ui")
+    Cleanup:AddConnection(b.MouseLeave:Connect(function()
+        TweenService:Create(b,TweenInfo.new(Config.UI.AnimationSpeed),{BackgroundColor3=Theme.Surface2}):Play()
+    end),"ui")
+    Cleanup:AddConnection(b.Activated:Connect(function() safe("UI action",callback) end),"ui")
+    return b
+end
+
+local function section(parent, text)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1,0,0,26)
+    holder.BackgroundTransparency = 1
+    holder.Parent = parent
+    local x = label(holder,string.upper(text),11,Theme.Cyan,Enum.Font.GothamBold)
+    x.Size = UDim2.new(1,0,1,0)
+    return holder
+end
+
+local function serializeValue(value)
+    if typeof(value)=="Color3" then
+        return {__type="Color3",R=value.R,G=value.G,B=value.B}
+    elseif typeof(value)=="EnumItem" then
+        return {__type="EnumItem",EnumType=tostring(value.EnumType),Name=value.Name}
+    elseif type(value)=="table" then
+        local out={}; for k,v in pairs(value) do out[k]=serializeValue(v) end; return out
+    end
+    return value
+end
+local function deserializeValue(value)
+    if type(value)=="table" and value.__type=="Color3" then
+        return Color3.new(tonumber(value.R) or 1,tonumber(value.G) or 1,tonumber(value.B) or 1)
+    elseif type(value)=="table" and value.__type=="EnumItem" then
+        if value.EnumType=="Enum.KeyCode" and Enum.KeyCode[value.Name] then return Enum.KeyCode[value.Name] end
+        return nil
+    elseif type(value)=="table" then
+        local out={}; for k,v in pairs(value) do if k~="__type" then out[k]=deserializeValue(v) end end; return out
+    end
+    return value
+end
+
+function ConfigStore:MarkDirty() self.Dirty = true end
+
+local function makeToggle(parent, id, text, getter, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1,0,0,44)
+    row.BackgroundColor3 = Theme.Surface
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    corner(row,9)
+    local x = label(row,text,12,Theme.Text,Enum.Font.GothamMedium)
+    x.Size = UDim2.new(1,-70,1,0); x.Position = UDim2.new(0,14,0,0)
+
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0,46,0,25)
+    button.Position = UDim2.new(1,-58,0.5,-12.5)
+    button.BackgroundColor3 = Theme.Surface2
+    button.Text = ""
+    button.BorderSizePixel = 0
+    button.AutoButtonColor = false
+    button.Parent = row
+    corner(button,99)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0,19,0,19)
+    knob.BackgroundColor3 = Theme.Text
+    knob.BorderSizePixel = 0
+    knob.Parent = button
+    corner(knob,99)
+
+    local function render()
+        local on = getter()
+        button.BackgroundColor3 = on and Theme.Green or Theme.Surface2
+        knob.Position = on and UDim2.new(1,-22,0.5,-9.5) or UDim2.new(0,3,0.5,-9.5)
+    end
+    Cleanup:AddConnection(button.Activated:Connect(function()
+        setter(not getter()); render(); ConfigStore:MarkDirty()
+    end),"ui")
+    Gui.Controls[id] = {Render=render,Set=function(v) setter(v==true); render() end}
+    render()
+    return row
+end
+
+local function makeSlider(parent,id,text,minValue,maxValue,getter,setter,decimals)
+    local card=Instance.new("Frame")
+    card.Size=UDim2.new(1,0,0,70); card.BackgroundColor3=Theme.Surface; card.BorderSizePixel=0; card.Parent=parent; corner(card,9)
+    local x=label(card,text,12,Theme.Text,Enum.Font.GothamMedium); x.Size=UDim2.new(0.7,0,0,22); x.Position=UDim2.new(0,14,0,7)
+    local value=label(card,"",12,Theme.Yellow,Enum.Font.GothamBold); value.Size=UDim2.new(0.27,0,0,22); value.Position=UDim2.new(0.7,-6,0,7); value.TextXAlignment=Enum.TextXAlignment.Right
+    local track=Instance.new("Frame"); track.Size=UDim2.new(1,-28,0,6); track.Position=UDim2.new(0,14,0,45); track.BackgroundColor3=Theme.Surface2; track.BorderSizePixel=0; track.Parent=card; corner(track,99)
+    local fill=Instance.new("Frame"); fill.BackgroundColor3=Theme.Accent; fill.BorderSizePixel=0; fill.Parent=track; corner(fill,99)
+    local knob=Instance.new("Frame"); knob.Size=UDim2.new(0,16,0,16); knob.BackgroundColor3=Theme.Text; knob.BorderSizePixel=0; knob.Parent=track; corner(knob,99); stroke(knob,Theme.Accent,1.5,0.1)
+    local hit=Instance.new("TextButton"); hit.Size=UDim2.new(1,0,0,30); hit.Position=UDim2.new(0,0,0.5,-15); hit.BackgroundTransparency=1; hit.Text=""; hit.Parent=track
+    local dragging=false
+    local function format(v)
+        if decimals and decimals>0 then return string.format("%."..decimals.."f",v) end
+        return tostring(math.floor(v+0.5))
+    end
+    local function render()
+        local v=getter(); local r=math.clamp((v-minValue)/(maxValue-minValue),0,1)
+        fill.Size=UDim2.new(r,0,1,0); knob.Position=UDim2.new(r,-8,0.5,-8); value.Text=format(v)
+    end
+    local function setX(px)
+        local w=track.AbsoluteSize.X; if w<=0 then return end
+        local r=math.clamp((px-track.AbsolutePosition.X)/w,0,1)
+        local v=minValue+(maxValue-minValue)*r
+        if not decimals or decimals==0 then v=math.floor(v+0.5) else local p=10^decimals; v=math.floor(v*p+0.5)/p end
+        setter(v); render(); ConfigStore:MarkDirty()
+    end
+    Cleanup:AddConnection(hit.InputBegan:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true; setX(input.Position.X) end
+    end),"ui")
+    Cleanup:AddConnection(hit.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then setX(input.Position.X) end
+    end),"ui")
+    Cleanup:AddConnection(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=false end
+    end),"ui")
+    Gui.Controls[id]={Render=render,Set=function(v) setter(v); render() end}
+    render(); return card
+end
+
+local function makeDropdown(parent,id,text,values,getter,setter)
+    local card=Instance.new("Frame"); card.Size=UDim2.new(1,0,0,54); card.BackgroundColor3=Theme.Surface; card.BorderSizePixel=0; card.Parent=parent; corner(card,9)
+    local x=label(card,text,12,Theme.Text,Enum.Font.GothamMedium); x.Size=UDim2.new(0.5,0,1,0); x.Position=UDim2.new(0,14,0,0)
+    local b=Instance.new("TextButton"); b.Size=UDim2.new(0.42,0,0,32); b.Position=UDim2.new(0.55,0,0.5,-16); b.BackgroundColor3=Theme.Surface2; b.TextColor3=Theme.Text; b.TextSize=11; b.Font=Enum.Font.GothamBold; b.BorderSizePixel=0; b.Text=getter(); b.Parent=card; corner(b,8)
+    local index=1; for i,v in ipairs(values) do if v==getter() then index=i break end end
+    local function render() b.Text=tostring(getter()) end
+    Cleanup:AddConnection(b.Activated:Connect(function()
+        index=index%#values+1; setter(values[index]); render(); ConfigStore:MarkDirty()
+    end),"ui")
+    Gui.Controls[id]={Render=render,Set=function(v) setter(v); render() end}; return card
+end
+
+local function page(name)
+    local p=Instance.new("ScrollingFrame")
+    p.Name=name; p.Size=UDim2.new(1,-146,1,-118); p.Position=UDim2.new(0,138,0,106); p.BackgroundTransparency=1; p.BorderSizePixel=0
+    p.ScrollBarThickness=4; p.ScrollBarImageColor3=Theme.Accent; p.CanvasSize=UDim2.new(0,0,0,0); p.Visible=false; p.Parent=Gui.Main
+    local pad=Instance.new("UIPadding"); pad.PaddingTop=UDim.new(0,4); pad.PaddingBottom=UDim.new(0,18); pad.Parent=p
+    local layout=Instance.new("UIListLayout"); layout.Padding=UDim.new(0,8); layout.SortOrder=Enum.SortOrder.LayoutOrder; layout.Parent=p
+    Cleanup:AddConnection(layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() p.CanvasSize=UDim2.new(0,0,0,layout.AbsoluteContentSize.Y+24) end),"ui")
+    Gui.Pages[name]=p; return p
+end
+
+--==============================================================
+-- CONFIG PERSISTENCE
+--==============================================================
+
+function hasFileApi()
+    return type(isfile)=="function" and type(readfile)=="function" and type(writefile)=="function"
+end
+
+function ConfigStore:Save(silent)
+    if not hasFileApi() then
+        if not silent then Hub.Notify("Warning","File API unavailable; settings remain in memory.",3) end
+        return false
+    end
+    local payload=serializeValue(Config)
+    payload.__version=VERSION
+    payload.Keybinds={}
+    for key,value in pairs(Config.Keybinds) do
+        payload.Keybinds[key]=value.Name
+    end
+    local ok, encoded=pcall(function() return HttpService:JSONEncode(payload) end)
+    if not ok then Hub.LastError="Config encode failed: "..tostring(encoded); if not silent then Hub.Notify("Error","Could not encode config.",3) end; return false end
+    local writeOk, err=pcall(function() writefile(CONFIG_FILE,encoded) end)
+    if not writeOk then Hub.LastError="Config save failed: "..tostring(err); if not silent then Hub.Notify("Error","Could not save config.",3) end; return false end
+    self.Dirty=false
+    if not silent then Hub.Notify("Success","Config saved.",2) end
+    return true
+end
+
+syncFeatures = function()
+    validateConfig()
+    if Gui.SyncFOVUpdater then
+        Gui.SyncFOVUpdater()
+    end
+    for name,entry in pairs(FeatureManager.Registry) do
+        local section,key=string.match(entry.ConfigPath,"^([^%.]+)%.(.+)$")
+        local desired
+        if name=="Performance" then
+            desired=Config.UI.FPSCounter or Config.UI.PingCounter
+        else
+            desired=section and Config[section] and Config[section][key] == true
+        end
+        if desired then
+            FeatureManager:Enable(name)
+        else
+            FeatureManager:Disable(name)
+        end
+    end
+end
+
+function ConfigStore:Load()
+    if not hasFileApi() then Hub.Notify("Warning","File API unavailable; using current settings.",3); return false end
+    if not isfile(CONFIG_FILE) then Hub.Notify("Warning","No saved config found.",2); return false end
+    local okRead,data=pcall(function() return readfile(CONFIG_FILE) end)
+    if not okRead then Hub.LastError="Config read failed: "..tostring(data); Hub.Notify("Error","Could not read config.",3); return false end
+    local okDecode,decoded=pcall(function() return HttpService:JSONDecode(data) end)
+    if not okDecode or type(decoded)~="table" then Hub.LastError="Config decode failed."; Hub.Notify("Error","Saved config is invalid.",3); return false end
+    decoded=deserializeValue(decoded)
+    for sectionName,values in pairs(decoded) do
+        if sectionName~="__version" and type(values)=="table" and type(Config[sectionName])=="table" then
+            for key,value in pairs(values) do
+                if sectionName=="Keybinds" and type(value)=="string" then
+                    local enumValue=Enum.KeyCode[value]
+                    if enumValue then Config.Keybinds[key]=enumValue end
+                elseif Config[sectionName][key]~=nil and typeof(value)==typeof(Config[sectionName][key]) then
+                    Config[sectionName][key]=value
+                end
+            end
+        end
+    end
+    validateConfig(); syncFeatures(); self.Dirty=false; if Gui.Refresh then Gui:Refresh() end; Hub.SetMenuVisible(Config.UI.Visible); Hub.Notify("Success","Config loaded.",2); return true
+end
+
+function ConfigStore:Reset()
+    FeatureManager:DisableAll()
+    Config=copy(Defaults); validateConfig(); syncFeatures(); self.Dirty=true
+    if Gui.Refresh then Gui:Refresh() end
+    Hub.Notify("Success","Configuration reset.",2)
+end
+
+--==============================================================
+-- GUI BUILD
+--==============================================================
+local function buildGui()
+    Cleanup:Clear("ui")
+    Cleanup:Clear("notifications")
+    Cleanup:Clear("gui")
+    UpdateManager:Unregister("UIFOV")
+    Notify.Queue = {}
+    Notify.Active = 0
+    Notify.Last = {}
+    Notify.PruneCounter = 0
+
+    Gui.Controls = {}
+    Gui.Pages = {}
+    Gui.Tabs = {}
+
+    local old = PlayerGui:FindFirstChild("UltimateHub14")
+    if old then old:Destroy() end
+    local oldFOV = PlayerGui:FindFirstChild("UltimateHub14_FOV")
+    if oldFOV then oldFOV:Destroy() end
+
+    local ok, Rayfield = pcall(function()
+        return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+    end)
+    if not ok or not Rayfield then
+        Hub.LastError = "Rayfield failed to load: "..tostring(Rayfield)
+        return
+    end
+
+    local Window = Rayfield:CreateWindow({
+        Name = "Ultimate Hub",
+        LoadingTitle = "Ultimate Hub "..VERSION,
+        LoadingSubtitle = "Professional • "..BUILD,
+        ConfigurationSaving = {Enabled = false},
+        Discord = {Enabled = false},
+        KeySystem = false
+    })
+
+    Gui.Rayfield = Rayfield
+    Gui.Window = Window
+    Gui.Screen = nil
+    Gui.Main = nil
+    Gui.Mobile = nil
+
+    local function notify(kind, message, duration)
+        pcall(function()
+            Rayfield:Notify({
+                Title = "Ultimate Hub",
+                Content = tostring(message),
+                Duration = duration or Config.UI.NotificationDuration,
+                Image = 4483362458
+            })
+        end)
+    end
+
+    Hub.Notify = function(kind, message, duration)
+        if Hub.Unloaded or not Config.UI.Notifications then return end
+        notify(kind, message, duration)
+    end
+
+    local function toggle(tab, name, current, callback, flag)
+        return tab:CreateToggle({
+            Name = name,
+            CurrentValue = current(),
+            Flag = flag or name:gsub("%W",""),
+            Callback = function(value)
+                local okSet, err = pcall(callback, value)
+                if not okSet then Hub.LastError = name..": "..tostring(err) end
+                if ConfigStore and ConfigStore.MarkDirty then ConfigStore:MarkDirty() end
+            end
+        })
+    end
+
+    local function slider(tab, name, minValue, maxValue, current, callback, flag, increment)
+        return tab:CreateSlider({
+            Name = name,
+            Range = {minValue, maxValue},
+            Increment = increment or 1,
+            Suffix = "",
+            CurrentValue = current(),
+            Flag = flag or name:gsub("%W",""),
+            Callback = function(value)
+                local okSet, err = pcall(callback, value)
+                if not okSet then Hub.LastError = name..": "..tostring(err) end
+                if ConfigStore and ConfigStore.MarkDirty then ConfigStore:MarkDirty() end
+            end
+        })
+    end
+
+    local function dropdown(tab, name, options, current, callback, flag)
+        local currentValue = current()
+        if type(currentValue) ~= "string" then currentValue = tostring(currentValue) end
+        return tab:CreateDropdown({
+            Name = name,
+            Options = options,
+            CurrentOption = {currentValue},
+            Flag = flag or name:gsub("%W",""),
+            Callback = function(value)
+                if type(value) == "table" then value = value[1] end
+                local okSet, err = pcall(callback, value)
+                if not okSet then Hub.LastError = name..": "..tostring(err) end
+                if ConfigStore and ConfigStore.MarkDirty then ConfigStore:MarkDirty() end
+            end
+        })
+    end
+
+    local function button(tab, name, callback)
+        return tab:CreateButton({
+            Name = name,
+            Callback = function()
+                local okCall, err = pcall(callback)
+                if not okCall then
+                    Hub.LastError = name..": "..tostring(err)
+                    notify("Error", name.." failed.", 3)
+                end
+            end
+        })
+    end
+
+    local MainTab = Window:CreateTab("Main", 4483362458)
+    MainTab:CreateSection("Movement")
+    toggle(MainTab,"Enable Speed",function() return Config.Movement.SpeedEnabled end,function(v) FeatureManager:Set("Speed",v,true) end,"SpeedEnabled")
+    slider(MainTab,"Walk Speed",8,500,function() return Config.Movement.Speed end,function(v)
+        Config.Movement.Speed=clampNumber(v,8,500,16)
+        if Config.Movement.SpeedEnabled and Features.Speed then Features.Speed:Apply() end
+    end,"Speed",1)
+    toggle(MainTab,"Enable JumpPower",function() return Config.Movement.JumpEnabled end,function(v) FeatureManager:Set("Jump",v,true) end,"JumpEnabled")
+    slider(MainTab,"Jump Power",20,400,function() return Config.Movement.JumpPower end,function(v)
+        Config.Movement.JumpPower=clampNumber(v,20,400,50)
+        if Config.Movement.JumpEnabled and Features.Jump then Features.Jump:Apply() end
+    end,"JumpPower",1)
+    toggle(MainTab,"Fly",function() return Config.Movement.Fly end,function(v) FeatureManager:Set("Fly",v,true) end,"Fly")
+    slider(MainTab,"Fly Speed",10,250,function() return Config.Movement.FlySpeed end,function(v) Config.Movement.FlySpeed=clampNumber(v,10,250,80) end,"FlySpeed",1)
+    toggle(MainTab,"Noclip",function() return Config.Movement.Noclip end,function(v) FeatureManager:Set("Noclip",v,true) end,"Noclip")
+    toggle(MainTab,"Infinite Jump",function() return Config.Movement.InfiniteJump end,function(v) FeatureManager:Set("InfiniteJump",v,true) end,"InfiniteJump")
+    MainTab:CreateSection("Presets")
+    for _, name in ipairs({"Default","Legit","High Performance","Visual Only"}) do
+        button(MainTab,name,function()
+            Config=copy(Defaults)
+            if name=="Legit" then Config.Combat.FOV=90; Config.Combat.Smoothness=8
+            elseif name=="High Performance" then Config.Visuals.ESP=false; Config.Combat.ShowFOV=false
+            elseif name=="Visual Only" then Config.Visuals.ESP=true; Config.Combat.Aimbot=false end
+            validateConfig(); syncFeatures(); ConfigStore:MarkDirty()
+            notify("Success",name.." preset applied.",2)
+        end)
+    end
+
+    local MovementTab = Window:CreateTab("Movement", 4483362458)
+    MovementTab:CreateSection("Movement Extensions")
+    toggle(MovementTab,"Bunny Hop",function() return Config.Movement.BunnyHop end,function(v) FeatureManager:Set("BunnyHop",v,true) end,"BunnyHop")
+    slider(MovementTab,"Bunny Hop Delay",0.02,1,function() return Config.Movement.BunnyHopDelay end,function(v) Config.Movement.BunnyHopDelay=clampNumber(v,0.02,1,0.08) end,"BunnyHopDelay",0.01)
+    slider(MovementTab,"Bunny Hop Min Speed",0,100,function() return Config.Movement.BunnyHopMinSpeed end,function(v) Config.Movement.BunnyHopMinSpeed=clampNumber(v,0,100,8) end,"BunnyHopMinSpeed",1)
+    toggle(MovementTab,"Auto Sprint",function() return Config.Movement.AutoSprint end,function(v) FeatureManager:Set("AutoSprint",v,true) end,"AutoSprint")
+    slider(MovementTab,"Sprint Speed",8,100,function() return Config.Movement.SprintSpeed end,function(v) Config.Movement.SprintSpeed=clampNumber(v,8,100,24) end,"SprintSpeed",1)
+    toggle(MovementTab,"CFrame Speed",function() return Config.Movement.CFrameSpeed end,function(v) FeatureManager:Set("CFrameSpeed",v,true) end,"CFrameSpeed")
+    slider(MovementTab,"CFrame Speed Value",0.1,10,function() return Config.Movement.CFrameSpeedValue end,function(v) Config.Movement.CFrameSpeedValue=clampNumber(v,0.1,10,2) end,"CFrameSpeedValue",0.1)
+    toggle(MovementTab,"No Fall Damage",function() return Config.Movement.NoFallDamage end,function(v) FeatureManager:Set("NoFallDamage",v,true) end,"NoFallDamage")
+    toggle(MovementTab,"Gravity Control",function() return Config.Movement.GravityEnabled end,function(v) FeatureManager:Set("Gravity",v,true) end,"GravityEnabled")
+    slider(MovementTab,"Gravity",0,500,function() return Config.Movement.Gravity end,function(v)
+        Config.Movement.Gravity=clampNumber(v,0,500,196.2)
+        if Config.Movement.GravityEnabled then pcall(function() workspace.Gravity=Config.Movement.Gravity end) end
+    end,"Gravity",1)
+
+    local CombatTab = Window:CreateTab("Combat", 4483362458)
+    CombatTab:CreateSection("Aimbot")
+    toggle(CombatTab,"Enable Aimbot",function() return Config.Combat.Aimbot end,function(v) FeatureManager:Set("Aimbot",v,true) end,"Aimbot")
+    slider(CombatTab,"FOV Radius",20,600,function() return Config.Combat.FOV end,function(v)
+        Config.Combat.FOV=clampNumber(v,20,600,120)
+        if Gui.SyncFOVUpdater then Gui.SyncFOVUpdater() end
+    end,"FOV",1)
+    slider(CombatTab,"Smoothness",1,100,function() return Config.Combat.Smoothness end,function(v) Config.Combat.Smoothness=clampNumber(v,1,100,15) end,"Smoothness",1)
+    slider(CombatTab,"Max Distance",10,5000,function() return Config.Combat.MaxDistance end,function(v) Config.Combat.MaxDistance=clampNumber(v,10,5000,1000) end,"MaxDistance",10)
+    dropdown(CombatTab,"Target Part",{"Head","UpperTorso","HumanoidRootPart"},function() return Config.Combat.TargetPart end,function(v) Config.Combat.TargetPart=v end,"TargetPart")
+    toggle(CombatTab,"Team Check",function() return Config.Combat.TeamCheck end,function(v) Config.Combat.TeamCheck=v end,"CombatTeamCheck")
+    toggle(CombatTab,"Visibility Check",function() return Config.Combat.VisibilityCheck end,function(v) Config.Combat.VisibilityCheck=v end,"VisibilityCheck")
+    toggle(CombatTab,"Show FOV",function() return Config.Combat.ShowFOV end,function(v)
+        Config.Combat.ShowFOV=v
+        if Gui.SyncFOVUpdater then Gui.SyncFOVUpdater() end
+    end,"ShowFOV")
+    CombatTab:CreateSection("Advanced Targeting")
+    toggle(CombatTab,"Triggerbot",function() return Config.Combat.Triggerbot end,function(v) FeatureManager:Set("Triggerbot",v,true) end,"Triggerbot")
+    slider(CombatTab,"Triggerbot Delay",0,0.5,function() return Config.Combat.TriggerbotDelay end,function(v) Config.Combat.TriggerbotDelay=clampNumber(v,0,0.5,0.05) end,"TriggerbotDelay",0.01)
+    toggle(CombatTab,"Aimbot Prediction",function() return Config.Combat.Prediction end,function(v) Config.Combat.Prediction=v end,"Prediction")
+    slider(CombatTab,"Prediction Amount",0,1,function() return Config.Combat.PredictionAmount end,function(v) Config.Combat.PredictionAmount=clampNumber(v,0,1,0.12) end,"PredictionAmount",0.01)
+    dropdown(CombatTab,"Target Priority",{"Closest","Lowest Health","Nearest To Crosshair","Lowest Distance"},function() return Config.Combat.TargetPriority end,function(v) Config.Combat.TargetPriority=v end,"TargetPriority")
+    toggle(CombatTab,"Target Lock",function() return Config.Combat.TargetLock end,function(v) FeatureManager:Set("TargetLock",v,true) end,"TargetLock")
+    toggle(CombatTab,"Ignore Accessories",function() return Config.Combat.IgnoreAccessories end,function(v) Config.Combat.IgnoreAccessories=v end,"IgnoreAccessories")
+    toggle(CombatTab,"Ignore Transparent Parts",function() return Config.Combat.IgnoreTransparentParts end,function(v) Config.Combat.IgnoreTransparentParts=v end,"IgnoreTransparentParts")
+    slider(CombatTab,"Raycast Distance",100,10000,function() return Config.Combat.RaycastDistance end,function(v) Config.Combat.RaycastDistance=clampNumber(v,100,10000,5000) end,"RaycastDistance",100)
+
+    local VisualsTab = Window:CreateTab("Visuals", 4483362458)
+    VisualsTab:CreateSection("ESP")
+    toggle(VisualsTab,"Enable ESP",function() return Config.Visuals.ESP end,function(v) FeatureManager:Set("ESP",v,true) end,"ESP")
+    toggle(VisualsTab,"Name",function() return Config.Visuals.Name end,function(v) Config.Visuals.Name=v end,"ESPName")
+    toggle(VisualsTab,"Health",function() return Config.Visuals.Health end,function(v) Config.Visuals.Health=v end,"ESPHealth")
+    toggle(VisualsTab,"Distance",function() return Config.Visuals.Distance end,function(v) Config.Visuals.Distance=v end,"ESPDistance")
+    toggle(VisualsTab,"Team Check",function() return Config.Visuals.TeamCheck end,function(v) Config.Visuals.TeamCheck=v; if Config.Visuals.ESP then Features.ESP:Refresh() end end,"VisualTeamCheck")
+    VisualsTab:CreateSection("Advanced ESP")
+    toggle(VisualsTab,"Box ESP",function() return Config.Visuals.BoxESP end,function(v) FeatureManager:Set("BoxESP",v,true) end,"BoxESP")
+    dropdown(VisualsTab,"Box Style",{"2D Box","Corner Box","Bounding Box"},function() return Config.Visuals.BoxStyle end,function(v) Config.Visuals.BoxStyle=v end,"BoxStyle")
+    toggle(VisualsTab,"Tracer ESP",function() return Config.Visuals.Tracers end,function(v) FeatureManager:Set("Tracers",v,true) end,"Tracers")
+    slider(VisualsTab,"Tracer Thickness",0.5,5,function() return Config.Visuals.TracerThickness end,function(v) Config.Visuals.TracerThickness=clampNumber(v,0.5,5,1) end,"TracerThickness",0.5)
+    toggle(VisualsTab,"Skeleton ESP",function() return Config.Visuals.Skeleton end,function(v) FeatureManager:Set("Skeleton",v,true) end,"Skeleton")
+    toggle(VisualsTab,"Chams",function() return Config.Visuals.Chams end,function(v) FeatureManager:Set("Chams",v,true) end,"Chams")
+    toggle(VisualsTab,"Team Color ESP",function() return Config.Visuals.TeamColor end,function(v) Config.Visuals.TeamColor=v end,"TeamColor")
+    toggle(VisualsTab,"Distance Circle",function() return Config.Visuals.DistanceCircle end,function(v) FeatureManager:Set("DistanceCircle",v,true) end,"DistanceCircle")
+    slider(VisualsTab,"Distance Circle Radius",10,500,function() return Config.Visuals.DistanceRadius end,function(v) Config.Visuals.DistanceRadius=clampNumber(v,10,500,100) end,"DistanceRadius",1)
+    toggle(VisualsTab,"Crosshair",function() return Config.Visuals.Crosshair end,function(v) FeatureManager:Set("Crosshair",v,true) end,"Crosshair")
+    slider(VisualsTab,"Crosshair Size",2,30,function() return Config.Visuals.CrosshairSize end,function(v) Config.Visuals.CrosshairSize=clampNumber(v,2,30,8) end,"CrosshairSize",1)
+    slider(VisualsTab,"Crosshair Thickness",1,6,function() return Config.Visuals.CrosshairThickness end,function(v) Config.Visuals.CrosshairThickness=clampNumber(v,1,6,2) end,"CrosshairThickness",1)
+    slider(VisualsTab,"Crosshair Gap",0,20,function() return Config.Visuals.CrosshairGap end,function(v) Config.Visuals.CrosshairGap=clampNumber(v,0,20,4) end,"CrosshairGap",1)
+    toggle(VisualsTab,"Dynamic Crosshair",function() return Config.Visuals.CrosshairDynamic end,function(v) Config.Visuals.CrosshairDynamic=v end,"CrosshairDynamic")
+    toggle(VisualsTab,"Crosshair Dot",function() return Config.Visuals.CrosshairDot end,function(v) Config.Visuals.CrosshairDot=v end,"CrosshairDot")
+
+    local WorldTab = Window:CreateTab("World", 4483362458)
+    WorldTab:CreateSection("World")
+    toggle(WorldTab,"FullBright",function() return Config.World.FullBright end,function(v) FeatureManager:Set("FullBright",v,true) end,"FullBright")
+    button(WorldTab,"Rejoin Server",function() TeleportService:Teleport(game.PlaceId,LocalPlayer) end)
+    WorldTab:CreateSection("Environment")
+    toggle(WorldTab,"Time Control",function() return Config.World.TimeControl end,function(v) FeatureManager:Set("TimeControl",v,true) end,"TimeControl")
+    slider(WorldTab,"Clock Time",0,24,function() return Config.World.ClockTime end,function(v) Config.World.ClockTime=clampNumber(v,0,24,14) end,"ClockTime",0.1)
+    toggle(WorldTab,"Ambient Control",function() return Config.World.AmbientControl end,function(v) FeatureManager:Set("AmbientControl",v,true) end,"AmbientControl")
+    toggle(WorldTab,"Fog Control",function() return Config.World.FogControl end,function(v) FeatureManager:Set("FogControl",v,true) end,"FogControl")
+    slider(WorldTab,"Fog Start",0,100000,function() return Config.World.FogStart end,function(v) Config.World.FogStart=clampNumber(v,0,100000,0) end,"FogStart",100)
+    slider(WorldTab,"Fog End",100,200000,function() return Config.World.FogEnd end,function(v) Config.World.FogEnd=clampNumber(v,100,200000,100000) end,"FogEnd",100)
+    toggle(WorldTab,"FOV Changer",function() return Config.World.FOVChanger end,function(v) FeatureManager:Set("FOVChanger",v,true) end,"FOVChanger")
+    slider(WorldTab,"Camera FOV",30,120,function() return Config.World.FOV end,function(v) Config.World.FOV=clampNumber(v,30,120,90) end,"WorldFOV",1)
+    toggle(WorldTab,"Camera Shake Reduction",function() return Config.World.CameraShakeReduction end,function(v) FeatureManager:Set("CameraShakeReduction",v,true) end,"CameraShakeReduction")
+
+    local PlayerTab = Window:CreateTab("Player", 4483362458)
+    PlayerTab:CreateSection("Player Utility")
+    toggle(PlayerTab,"Anti AFK",function() return Config.Utility.AntiAFK end,function(v) FeatureManager:Set("AntiAFK",v,true) end,"AntiAFK")
+    button(PlayerTab,"Rejoin Server",function() Features.ServerHop:Rejoin() end)
+    button(PlayerTab,"Server Hop",function() Features.ServerHop:Hop() end)
+    button(PlayerTab,"Disable All Features",function() FeatureManager:DisableAll(); Hub.Notify("Success","All features disabled.",2) end)
+
+    local UtilityTab = Window:CreateTab("Utility", 4483362458)
+    UtilityTab:CreateSection("Performance")
+    local function syncPerformanceFeature()
+        FeatureManager:Set("Performance", Config.UI.FPSCounter or Config.UI.PingCounter, true)
+    end
+    toggle(UtilityTab,"Performance Monitor",function() return Config.UI.FPSCounter or Config.UI.PingCounter end,function(v)
+        Config.UI.FPSCounter=v; Config.UI.PingCounter=v; syncPerformanceFeature()
+    end,"PerformanceMonitor")
+    toggle(UtilityTab,"FPS Counter",function() return Config.UI.FPSCounter end,function(v) Config.UI.FPSCounter=v; syncPerformanceFeature() end,"FPSCounter")
+    toggle(UtilityTab,"Ping Counter",function() return Config.UI.PingCounter end,function(v) Config.UI.PingCounter=v; syncPerformanceFeature() end,"PingCounter")
+    button(UtilityTab,"Rejoin Server",function() Features.ServerHop:Rejoin() end)
+    button(UtilityTab,"Server Hop",function() Features.ServerHop:Hop() end)
+
+    local ProfilesTab = Window:CreateTab("Profiles", 4483362458)
+    ProfilesTab:CreateSection("Feature Profiles")
+    dropdown(ProfilesTab,"Active Profile",Profiles.Names,function() return Config.Profiles.Active end,function(v) Config.Profiles.Active=v end,"ActiveProfile")
+    button(ProfilesTab,"Save Profile",function() Profiles:Save(Config.Profiles.Active) end)
+    button(ProfilesTab,"Load Profile",function() Profiles:Load(Config.Profiles.Active) end)
+    button(ProfilesTab,"Delete Profile",function() Profiles:Delete(Config.Profiles.Active) end)
+    button(ProfilesTab,"Reset Profile",function()
+        local name=Config.Profiles.Active
+        Config=copy(Defaults); Config.Profiles.Active=name; validateConfig(); syncFeatures(); ConfigStore:MarkDirty()
+        Hub.Notify("Success","Profile reset.",2)
+    end)
+    button(ProfilesTab,"Export Profile",function() Profiles:Export(Config.Profiles.Active) end)
+    button(ProfilesTab,"Import Profile",function() Profiles:Import(Config.Profiles.Active) end)
+
+    local SettingsTab = Window:CreateTab("Settings", 4483362458)
+    SettingsTab:CreateSection("Settings")
+    toggle(SettingsTab,"Notifications",function() return Config.UI.Notifications end,function(v) Config.UI.Notifications=v end,"Notifications")
+    toggle(SettingsTab,"Debug Mode",function() return Config.Debug end,function(v) Config.Debug=v end,"Debug")
+    SettingsTab:CreateSection("Advanced Settings")
+    slider(SettingsTab,"UI Scale",0.7,1.5,function() return Config.UI.Scale end,function(v) Config.UI.Scale=clampNumber(v,0.7,1.5,1) end,"UIScale",0.01)
+    slider(SettingsTab,"UI Transparency",0,0.8,function() return Config.UI.Transparency end,function(v) Config.UI.Transparency=clampNumber(v,0,0.8,0) end,"UITransparency",0.01)
+    slider(SettingsTab,"Animation Speed",0.05,1,function() return Config.UI.AnimationSpeed end,function(v) Config.UI.AnimationSpeed=clampNumber(v,0.05,1,0.15) end,"AnimationSpeed",0.01)
+    slider(SettingsTab,"Notification Duration",1,10,function() return Config.UI.NotificationDuration end,function(v) Config.UI.NotificationDuration=clampNumber(v,1,10,3) end,"NotificationDuration",1)
+    toggle(SettingsTab,"Performance Mode",function() return Config.UI.PerformanceMode end,function(v) Config.UI.PerformanceMode=v end,"PerformanceMode")
+    toggle(SettingsTab,"Low FPS Mode",function() return Config.UI.LowFPSMode end,function(v) Config.UI.LowFPSMode=v end,"LowFPSMode")
+    toggle(SettingsTab,"Show FPS",function() return Config.UI.FPSCounter end,function(v) Config.UI.FPSCounter=v; if not v and not Config.UI.PingCounter then FeatureManager:Set("Performance",false,true) end end,"ShowFPS")
+    toggle(SettingsTab,"Show Ping",function() return Config.UI.PingCounter end,function(v) Config.UI.PingCounter=v; if not v and not Config.UI.FPSCounter then FeatureManager:Set("Performance",false,true) end end,"ShowPing")
+    toggle(SettingsTab,"Auto Save",function() return Config.UI.AutoSave end,function(v) Config.UI.AutoSave=v end,"AutoSave")
+    toggle(SettingsTab,"Auto Restore Features",function() return Config.UI.AutoRestoreFeatures end,function(v) Config.UI.AutoRestoreFeatures=v end,"AutoRestoreFeatures")
+    SettingsTab:CreateSection("Feature Manager")
+    button(SettingsTab,"Disable All Features",function() FeatureManager:DisableAll(); Hub.Notify("Success","All features disabled.",2) end)
+    SettingsTab:CreateSection("Keybinds")
+    local keyEntries={{"ToggleHub","Toggle Hub"},{"ToggleFly","Toggle Fly"},{"ToggleNoclip","Toggle Noclip"},{"ToggleAimbot","Toggle Aimbot"},{"ToggleESP","Toggle ESP"},{"LockKey","Target Lock"}}
+    for _,entry in ipairs(keyEntries) do
+        local id,name=entry[1],entry[2]
+        SettingsTab:CreateKeybind({
+            Name=name,
+            CurrentKeybind=Config.Keybinds[id].Name,
+            HoldToInteract=false,
+            Flag="Key_"..id,
+            Callback=function()
+                if id=="LockKey" then Config.Combat.LockKey=Config.Keybinds[id] end
+            end
+        })
+    end
+    SettingsTab:CreateSection("Config")
+    button(SettingsTab,"Save Config",function() ConfigStore:Save(false) end)
+    button(SettingsTab,"Load Config",function() ConfigStore:Load() end)
+    button(SettingsTab,"Reset Config",function() ConfigStore:Reset(); Hub.Notify("Success","Default configuration restored.",2) end)
+    button(SettingsTab,"Reset All",function() Hub.ResetAll() end)
+    button(SettingsTab,"PANIC / SAFE RESET",function() Hub.Panic() end)
+    button(SettingsTab,"UNLOAD HUB",function() Hub.Unload() end)
+
+    local ScriptTab = Window:CreateTab("Script", 4483362458)
+    ScriptTab:CreateSection("Script Executor")
+
+    local executorCode = ""
+    local ExecutorState = {
+        Running = false,
+        Interval = 0.5,
+        Thread = nil,
+        Executions = 0
+    }
+
+    local function normalizeScript(value)
+        if type(value) ~= "string" then return "" end
+        return value:gsub("^\239\187\191", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    end
+
+    ScriptTab:CreateInput({
+        Name = "Lua Script",
+        PlaceholderText = "اسکریپت Lua را اینجا قرار بده...",
+        RemoveTextAfterFocusLost = false,
+        Callback = function(value)
+            executorCode = type(value) == "string" and value or ""
+        end
+    })
+
+    slider(
+        ScriptTab,
+        "Loop Interval",
+        0.05,
+        10,
+        function() return ExecutorState.Interval end,
+        function(value)
+            ExecutorState.Interval = clampNumber(value, 0.05, 10, 0.5)
+        end,
+        "ExecutorInterval",
+        0.05
+    )
+
+    local function compileCode(code)
+        code = normalizeScript(code)
+        if code == "" then
+            return nil, "Script box is empty."
+        end
+
+        local compiler = loadstring
+        if type(compiler) ~= "function" then
+            return nil, "loadstring is not available in this executor."
+        end
+
+        local fn, err = compiler(code)
+        if type(fn) ~= "function" then
+            return nil, tostring(err or "Unknown compile error.")
+        end
+
+        return fn
+    end
+
+    local function executeCompiled(fn, label)
+        if type(fn) ~= "function" then
+            Hub.LastError = label .. ": invalid compiled function."
+            Hub.Notify("Error", label .. " failed.", 3)
+            return false
+        end
+
+        local success, err = pcall(fn)
+        ExecutorState.Executions += 1
+
+        if success then
+            Hub.Notify("Success", label .. " executed.", 2)
+            return true
+        end
+
+        Hub.LastError = label .. ": " .. tostring(err)
+        Hub.Notify("Error", label .. " failed.", 3)
+        return false
+    end
+
+    local function runOnce()
+        local fn, compileErr = compileCode(executorCode)
+        if not fn then
+            Hub.LastError = "Script compile failed: " .. tostring(compileErr)
+            Hub.Notify("Error", tostring(compileErr), 3)
+            return false
+        end
+
+        return executeCompiled(fn, "Script")
+    end
+
+    local function stopLoop()
+        ExecutorState.Running = false
+
+        local thread = ExecutorState.Thread
+        ExecutorState.Thread = nil
+
+        if thread then
+            pcall(task.cancel, thread)
+            pcall(Cleanup.RemoveThread, Cleanup, "script_executor", thread)
+        end
+    end
+
+    local function startLoop()
+        if ExecutorState.Running then
+            Hub.Notify("Warning", "Script loop is already running.", 2)
+            return
+        end
+
+        local fn, compileErr = compileCode(executorCode)
+        if not fn then
+            Hub.LastError = "Script compile failed: " .. tostring(compileErr)
+            Hub.Notify("Error", tostring(compileErr), 3)
+            return
+        end
+
+        ExecutorState.Running = true
+
+        local thread
+        thread = task.spawn(function()
+            while ExecutorState.Running and not Hub.Unloaded do
+                executeCompiled(fn, "Script loop")
+                if not ExecutorState.Running or Hub.Unloaded then break end
+                task.wait(ExecutorState.Interval)
+            end
+
+            if ExecutorState.Thread == thread then
+                ExecutorState.Thread = nil
+            end
+            ExecutorState.Running = false
+        end)
+
+        ExecutorState.Thread = thread
+        Cleanup:AddThread(thread, "script_executor")
+    end
+
+    button(ScriptTab, "Run Once", runOnce)
+    button(ScriptTab, "Run Loop", startLoop)
+    button(ScriptTab, "Stop", stopLoop)
+    button(ScriptTab, "Clear", function()
+        stopLoop()
+        executorCode = ""
+        Hub.Notify("Info", "Script box cleared.", 2)
+    end)
+
+    ScriptTab:CreateSection("Script Runner")
+
+    local ScriptList = {
+        {Name="ایم", Code=[[loadstring(game:HttpGet("https://raw.githubusercontent.com/DanielHubll/DanielHubll/refs/heads/main/Aimbot%20Mobile"))()]]},
+        {Name="رقس", Code=[=[loadstring(game:HttpGet("https://raw.githubusercontent.com/7yd7/Hub/refs/heads/Branch/GUIS/Emotes.lua"))()]=]},
+        {Name="mm2", Code=[[loadstring(game:HttpGet('https://raw.smokingscripts.org/vertex.lua'))()]]},
+        {Name="شوت", Code=[=[loadstring(game:HttpGet("https://raw.githubusercontent.com/platinww/CrustyMain/refs/heads/main/universal/DropKick.lua"))()]=]},
+        {Name="SimpleSpy", Code=[=[loadstring(game:HttpGet("https://raw.githubusercontent.com/78n/SimpleSpy/main/SimpleSpySource.lua"))()]=]}
+    }
+
+    local function runNamedScript(entry)
+        if type(entry) ~= "table" or type(entry.Name) ~= "string" or type(entry.Code) ~= "string" then
+            Hub.LastError = "Invalid script entry."
+            Hub.Notify("Error", "Invalid script entry.", 3)
+            return
+        end
+
+        local fn, compileErr = compileCode(entry.Code)
+        if not fn then
+            Hub.LastError = entry.Name .. " compile failed: " .. tostring(compileErr)
+            Hub.Notify("Error", entry.Name .. " اجرا نشد.", 3)
+            return
+        end
+
+        executeCompiled(fn, entry.Name)
+    end
+
+    for _, entry in ipairs(ScriptList) do
+        button(ScriptTab, "Run " .. entry.Name, function()
+            runNamedScript(entry)
+        end)
+    end
+
+    Gui.Refresh=function() end
+    Gui.SelectTab=function(name) end
+    Gui.Diagnostics={Text=""}
+    Gui.FeatureStatus={Text=""}
+    Gui.PerformancePanel={Text=""}
+
+    pcall(function()
+        Rayfield:Notify({
+            Title="Ultimate Hub",
+            Content="Loaded successfully!",
+            Duration=5,
+            Image=4483362458
+        })
+    end)
+end
+
+
+--==============================================================
+-- RESET / DIAGNOSTICS / KEYBINDS
+--==============================================================
+
+function Hub.ResetAll()
+    if Hub.Unloaded then return end
+    FeatureManager:DisableAll()
+    Character:RestoreAll()
+    Config=copy(Defaults); validateConfig(); ConfigStore.Dirty=true
+    if Gui.Refresh then Gui:Refresh() end
+    Hub.Notify("Success","Configuration reset.",3)
+end
+
+function Hub.Panic()
+    if Hub.Unloaded then return end
+    FeatureManager:DisableAll()
+    Character:RestoreAll()
+    if Gui.Refresh then Gui:Refresh() end
+    Hub.Notify("Warning","SAFE RESET completed. Hub remains open.",3)
+end
+
+local fpsFrames=0
+fpsValue=0
+local function diagnostics()
+    local c=LocalPlayer.Character; local h=getHumanoid(c); local r=getRoot(c)
+    return table.concat({
+        "Hub: ONLINE","Version: "..VERSION,"Build: "..BUILD,
+        "Character: "..(c and "ready" or "nil"),"Humanoid: "..(h and "ready" or "nil"),"RootPart: "..(r and "ready" or "nil"),
+        "GUI: "..(Gui.Screen and "ready" or "nil"),"Connections: "..tostring(Hub.ConnectionCount),
+        "Active Features:\n"..FeatureManager:StatusText(),"Last error: "..tostring(Hub.LastError),
+        "Touch: "..tostring(UIS.TouchEnabled),"FPS: "..string.format("%.0f",fpsValue),"Uptime: "..string.format("%.1fs",os.clock()-Hub.StartedAt),
+    },"\n")
+end
+
+local keyDebounce={}
+local function triggerKey(key,fn)
+    local now=os.clock()
+    if keyDebounce[key] and now-keyDebounce[key] < 0.15 then return end
+    keyDebounce[key]=now
+    local ok=safe("Keybind",fn)
+    if ok and ConfigStore and ConfigStore.MarkDirty then ConfigStore:MarkDirty() end
+end
+
+Cleanup:AddConnection(UIS.InputBegan:Connect(function(input,processed)
+    if processed or Hub.Unloaded or input.UserInputType~=Enum.UserInputType.Keyboard then return end
+    local key=input.KeyCode
+    if key==Config.Keybinds.ToggleHub then
+        triggerKey(key,function() Hub.ToggleMenu() end)
+    elseif key==Config.Keybinds.ToggleFly then
+        triggerKey(key,function() FeatureManager:Set("Fly", not Config.Movement.Fly, true); Gui:Refresh() end)
+    elseif key==Config.Keybinds.ToggleNoclip then
+        triggerKey(key,function() FeatureManager:Set("Noclip", not Config.Movement.Noclip, true); Gui:Refresh() end)
+    elseif key==Config.Keybinds.ToggleAimbot then
+        triggerKey(key,function() FeatureManager:Set("Aimbot", not Config.Combat.Aimbot, true); Gui:Refresh() end)
+    elseif key==Config.Keybinds.ToggleESP then
+        triggerKey(key,function() FeatureManager:Set("ESP", not Config.Visuals.ESP, true); Gui:Refresh() end)
+    elseif key==Config.Keybinds.LockKey then
+        triggerKey(key,function() FeatureManager:Set("TargetLock", not Config.Combat.TargetLock, true); Gui:Refresh() end)
+    end
+end),"keybind")
+
+--==============================================================
+-- CHARACTER LIFECYCLE
+--==============================================================
+
+local CharacterFeatureNames={"Speed","Jump","Fly","Noclip","InfiniteJump","BunnyHop","AutoSprint","CFrameSpeed","NoFallDamage"}
+local function getConfigPathValue(path)
+    local section,key=string.match(path or "","^([^%.]+)%.(.+)$")
+    return section and key and Config[section] and Config[section][key] or nil
+end
+
+local function setConfigPathValue(path,value)
+    local section,key=string.match(path or "","^([^%.]+)%.(.+)$")
+    if section and key and Config[section] then
+        Config[section][key]=value
+    end
+end
+
+local function reinitializeConfiguredFeature(name)
+    local entry = FeatureManager.Registry[name]
+    if not entry then return end
+    local section,key = string.match(entry.ConfigPath or "", "^([^%.]+)%.(.+)$")
+    local desired = section and Config[section] and Config[section][key] == true
+    if not desired then
+        return
+    end
+    -- Used only when PlayerGui has been replaced. The feature's old runtime
+    -- objects were destroyed with the old GUI, so its registry flag must not
+    -- prevent a fresh Enable().
+    if entry.Enabled then
+        pcall(function() entry.Feature:Disable() end)
+    end
+    entry.Enabled = false
+    setConfigPathValue(entry.ConfigPath, true)
+    FeatureManager:Enable(name)
+end
+
+local function rebindCharacterFeatures(enable)
+    -- Disable() methods update their config flags. Preserve the user's
+    -- desired state across CharacterRemoving so AutoRestore actually works.
+    if not enable then
+        for _,name in ipairs(CharacterFeatureNames) do
+            local entry=FeatureManager.Registry[name]
+            if entry then
+                local shouldRestore =
+                    getConfigPathValue(entry.ConfigPath) == true
+                    and Config.UI.AutoRestoreFeatures
+
+                entry._RestoreAfterRespawn=shouldRestore
+                if entry.Enabled or getConfigPathValue(entry.ConfigPath) == true then
+                    pcall(function() entry.Feature:Disable() end)
+                end
+                entry.Enabled=false
+
+                if shouldRestore then
+                    setConfigPathValue(entry.ConfigPath,true)
+                end
+            end
+        end
+    else
+        for _,name in ipairs(CharacterFeatureNames) do
+            local entry=FeatureManager.Registry[name]
+            if entry and entry._RestoreAfterRespawn then
+                entry._RestoreAfterRespawn=nil
+                if getConfigPathValue(entry.ConfigPath) == true then
+                    pcall(function() FeatureManager:Enable(name) end)
+                end
+            elseif entry then
+                entry._RestoreAfterRespawn=nil
+            end
+        end
+    end
+end
+
+Cleanup:AddConnection(LocalPlayer.ChildAdded:Connect(function(child)
+    if child.Name=="PlayerGui" and child:IsA("PlayerGui") and not Hub.Unloaded then
+        PlayerGui = child
+        if not PlayerGui:FindFirstChild("UltimateHub14") then
+            task.defer(function()
+                if not Hub.Unloaded and PlayerGui and PlayerGui.Parent then
+                    pcall(buildGui)
+                    if not Hub.Unloaded and syncFeatures then
+                        -- Rebuild UI-bound features after PlayerGui replacement.
+                        syncFeatures()
+                    end
+                    if not Features.ESP.Container or not Features.ESP.Container.Parent then
+                        Features.ESP.Container=Instance.new("Folder")
+                        Features.ESP.Container.Name="UltimateHub_ESP"
+                        Features.ESP.Container.Parent=PlayerGui
+                        Cleanup:AddInstance(Features.ESP.Container,"esp_global")
+                    end
+                    local guiBoundFeatures = {"ESP","BoxESP","Tracers","Skeleton","Chams","DistanceCircle","Crosshair"}
+                    for _, featureName in ipairs(guiBoundFeatures) do
+                        reinitializeConfiguredFeature(featureName)
+                    end
+                    if Config.Visuals.ESP then
+                        Features.ESP:Refresh()
+                    end
+                    if Gui.Refresh then Gui:Refresh() end
+                    Hub.SetMenuVisible(Config.UI.Visible)
+                end
+            end)
+        end
+    end
+end),"playergui")
+
+Cleanup:AddConnection(LocalPlayer.CharacterRemoving:Connect(function()
+    rebindCharacterFeatures(false)
+    Character.Current=nil; Character.Humanoid=nil; Character.Root=nil
+    Hub.State.Character=nil; Hub.State.Humanoid=nil; Hub.State.RootPart=nil
+end),"character")
+
+Cleanup:AddConnection(LocalPlayer.CharacterAdded:Connect(function(character)
+    Cleanup:Clear("characterwait")
+    local childConnection=character.ChildAdded:Connect(function(child)
+        if child:IsA("Humanoid") then
+            Character.Humanoid=child; Character:Cache(child); Character:ApplyMovement()
+        elseif child.Name=="HumanoidRootPart" and child:IsA("BasePart") then
+            Character.Root=child
+        end
+    end)
+    Cleanup:AddConnection(childConnection,"characterwait")
+    local thread=task.delay(0.15,function()
+        if Hub.Unloaded or LocalPlayer.Character~=character then return end
+        Character.Current=character; Character.Humanoid=getHumanoid(character); Character.Root=getRoot(character)
+        Hub.State.Character=Character.Current; Hub.State.Humanoid=Character.Humanoid; Hub.State.RootPart=Character.Root
+        if Character.Humanoid then Character:Cache(Character.Humanoid); Character:ApplyMovement() end
+        rebindCharacterFeatures(true)
+        -- Also reconcile configured features that could not start before a
+        -- character/root existed (e.g. Fly or NoFallDamage during startup).
+        if not Hub.Unloaded and syncFeatures then
+            syncFeatures()
+        end
+    end)
+    Cleanup:AddThread(thread,"characterwait")
+end),"character")
+
+Character:Refresh()
+
+Cleanup:AddConnection(Players.PlayerRemoving:Connect(function(player)
+    removeFromPlayerList(player)
+    if Features.Aimbot and Features.Aimbot.LockedPlayer == player then
+        Features.Aimbot.LockedPlayer=nil
+    end
+    Features.ESP:Remove(player)
+    removeVisual(player)
+    if Features.Chams.Objects[player] then
+        pcall(function() Features.Chams.Objects[player]:Destroy() end)
+        Features.Chams.Objects[player] = nil
+    end
+end),"esp_global")
+
+--==============================================================
+-- STARTUP
+--==============================================================
+
+validateConfig()
+buildGui()
+Hub.State.Loaded = true
+Hub.State.MenuVisible = Config.UI.Visible
+
+-- Restore persisted configuration only after the UI and all feature implementations exist.
+if hasFileApi() and isfile(CONFIG_FILE) then
+    pcall(function() ConfigStore:Load() end)
+end
+
+local existingESP=PlayerGui:FindFirstChild("UltimateHub_ESP")
+if existingESP then existingESP:Destroy() end
+Features.ESP.Container=Instance.new("Folder")
+Features.ESP.Container.Name="UltimateHub_ESP"
+Features.ESP.Container.Parent=PlayerGui
+Cleanup:AddInstance(Features.ESP.Container,"esp_global")
+
+syncFeatures()
+
+local diagAccumulator=0
+Cleanup:AddConnection(RunService.RenderStepped:Connect(function()
+    fpsFrames += 1
+end),"diagnostics")
+Cleanup:AddConnection(RunService.Heartbeat:Connect(function(delta)
+    if Hub.Unloaded then return end
+    diagAccumulator+=delta
+    if diagAccumulator>=0.5 then
+        local elapsed=diagAccumulator
+        diagAccumulator=0
+        fpsValue=fpsFrames/math.max(elapsed,0.001)
+        fpsFrames=0
+        if Gui.Diagnostics then Gui.Diagnostics.Text=diagnostics() end
+        if Gui.FeatureStatus then Gui.FeatureStatus.Text=FeatureManager:StatusText() end
+        if Gui.Metrics then
+            local parts={}
+            if Config.UI.FPSCounter then
+                parts[#parts+1]=string.format("FPS %.0f",fpsValue)
+            end
+            if Config.UI.PingCounter then
+                local ping=0
+                pcall(function() ping=LocalPlayer:GetNetworkPing()*1000 end)
+                parts[#parts+1]=string.format("Ping %.0fms",ping)
+            end
+            Gui.Metrics.Text=table.concat(parts," | ")
+            Gui.Metrics.Visible=#parts>0
+        end
+    end
+end),"diagnostics")
+
+UpdateManager:Register("AutoSave",30,function()
+    if Config.UI.AutoSave and ConfigStore.Dirty and hasFileApi() then ConfigStore:Save(true) end
+end)
+Cleanup:AddFunction(function() UpdateManager:Unregister("AutoSave") end,"config")
+
+Cleanup:AddConnection(LocalPlayer.OnTeleport:Connect(function()
+    if not Hub.Unloaded and hasFileApi() then ConfigStore:Save(true) end
+end),"config")
+
+Hub.Unload=function()
+    if Hub.Unloaded then return end
+    -- Persist the user's desired feature state before DisableAll mutates runtime flags.
+    if hasFileApi() and ConfigStore.Dirty then
+        pcall(function() ConfigStore:Save(true) end)
+    end
+    Hub.Unloaded=true
+    Hub.State.Unloading=true
+    Hub.State.Loaded=false
+    FeatureManager:DisableAll()
+    Character:RestoreAll()
+    UpdateManager:Clear()
+    Cleanup:All()
+    local gui=PlayerGui and PlayerGui:FindFirstChild("UltimateHub14")
+    if gui then pcall(function() gui:Destroy() end) end
+    local esp=PlayerGui and PlayerGui:FindFirstChild("UltimateHub_ESP")
+    if esp then pcall(function() esp:Destroy() end) end
+    Gui.Screen=nil; Gui.Main=nil; Gui.Mobile=nil; Gui.FOV=nil; Gui.SyncFOVUpdater=nil
+    Features.ESP.Container=nil
+    Hub.State.MenuVisible=false
+    Hub.State.Character=nil; Hub.State.Humanoid=nil; Hub.State.RootPart=nil
+    if GEN[GLOBAL_NAME]==Hub then GEN[GLOBAL_NAME]=nil end
+end
+
+Hub.UnloadLegacy=Hub.Unload
+Hub.Notify("Success","Ultimate Hub 14.0 loaded.",2)
+print("[UltimateHub] Ultimate Hub 14.0 loaded.")
